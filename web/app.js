@@ -253,49 +253,60 @@ const DEFAULT_TASTE_PROFILE = {
   critics_weight: 0.4,
   audience_weight: 0.5,
   awards_weight: 0.1,
+  jp_anime_bonus: 2.0,
+  avoid_director_penalty: -8.0,
   genre_weights: {
     Thriller: 4.5,
-    "Sci-Fi": 4.0,
-    Horror: 4.0,
-    Crime: 3.5,
+    "Sci-Fi": 4.5,
+    Crime: 4.5,
+    Horror: 3.5,
     Mystery: 3.0,
-    Action: 2.5,
+    Action: 3.0,
+    Musical: 2.5,
     Adventure: 2.0,
-    Musical: 1.5,
+    Music: 1.5,
+    Animation: 1.0,
     Comedy: 0.5,
-    Drama: 0.0,
-    Animation: 0.0,
+    Drama: -0.5,
     Fantasy: 0.0,
-    Music: 0.0,
     Romance: -1.5,
-    Family: -4.0,
+    Family: -3.5,
   },
   favorite_directors: [
     "Christopher Nolan",
     "Ryan Coogler",
     "Sean Baker",
+    "Wai Keung Lau",
+    "Alan Mak",
+    "Guy Ritchie",
     "Todd Phillips",
     "Neill Blomkamp",
+    "James Cameron",
     "Bong Joon Ho",
+    "Satoshi Kon",
     "Jordan Peele",
     "Edgar Wright",
+    "Lana Wachowski",
     "Paul Thomas Anderson",
-    "Satoshi Kon",
     "Steven Spielberg",
+    "Hayao Miyazaki",
+    "Makoto Shinkai",
+    "Shunji Iwai",
+    "Robert Zemeckis",
+    "Katsuhiro Otomo",
+    "Bryan Singer",
     "Wes Anderson",
     "Park Chan-wook",
     "Quentin Tarantino",
     "Ryusuke Hamaguchi",
-    "Hayao Miyazaki",
-    "Makoto Shinkai",
     "Takashi Yamazaki",
     "Joseph Kosinski",
-    "Takehiko Inoue",
   ],
-  preferred_decades: [2020, 2010, 2000],
+  avoid_directors: ["Damien Chazelle"],
+  preferred_decades: [2020, 2010, 2000, 1990],
   max_preferred_runtime: null,
   summary:
-    "ノーラン作品（TOP10に4本）や『罪人たち』のような、圧倒的な映像・音響・構造美で没入させる体感型SF／スリラー／ホラーや、毒気とキレのあるジャンル傑作・本格日本アニメを熱烈に支持。一方、静かな内省系ドラマ・ほろ苦い恋愛劇・王道ファミリーアニメにはシビアな観客体験重視の本格派。",
+    "ノーラン・ガイ・リッチー・今敏・新海誠・岩井俊二など、一秒もダレない推進力・構造美・音楽と音響の爆発力・キレのあるクライム／SF／スリラー／日本アニメを熱烈に支持。一方、静かな内省系ドラマ・ディズニー系ファミリーアニメ・デミアン・チャゼル的なほろ苦い演出にはシビア。",
 };
 
 const IMPRESSION_TAG_GROUPS = [
@@ -1093,6 +1104,9 @@ function buildUserPreferenceSignals() {
 }
 
 function computeMatchScore(movie, tasteProfile = state.tasteProfile, userSignals = null) {
+  if (typeof V7.computeMatchScore === "function") {
+    return V7.computeMatchScore(movie, tasteProfile || DEFAULT_TASTE_PROFILE, userSignals);
+  }
   const profile = tasteProfile || DEFAULT_TASTE_PROFILE;
   const cw = Number(profile.critics_weight ?? 0.4);
   const aw = Number(profile.audience_weight ?? 0.5);
@@ -1136,6 +1150,16 @@ function computeMatchScore(movie, tasteProfile = state.tasteProfile, userSignals
       : 0;
   let score = baseScore * 0.92 + Math.max(-10, Math.min(9, genreAdjustment));
 
+  // 日本アニメ別加点
+  const hasAnimation = movieGenres.some((g) => String(g).trim().toLowerCase() === "animation");
+  const origLang = String(movie.original_language || "").trim().toLowerCase();
+  if (hasAnimation && origLang === "ja") {
+    const jpAnimeBonus = profile.jp_anime_bonus != null ? Number(profile.jp_anime_bonus) : 2.0;
+    if (!Number.isNaN(jpAnimeBonus)) {
+      score += jpAnimeBonus;
+    }
+  }
+
   // お気に入り監督一致ボーナス
   const favDirectors = Array.isArray(profile.favorite_directors)
     ? profile.favorite_directors.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
@@ -1143,6 +1167,17 @@ function computeMatchScore(movie, tasteProfile = state.tasteProfile, userSignals
   const movieDirectorLower = String(movie.director || "").toLowerCase();
   if (movieDirectorLower && favDirectors.some((d) => movieDirectorLower.includes(d))) {
     score += 5.5;
+  }
+
+  // 苦手監督減点
+  const avoidDirectors = Array.isArray(profile.avoid_directors)
+    ? profile.avoid_directors.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+    : [];
+  if (movieDirectorLower && avoidDirectors.some((d) => movieDirectorLower.includes(d))) {
+    const avoidPenalty = profile.avoid_director_penalty != null ? Number(profile.avoid_director_penalty) : -8.0;
+    if (!Number.isNaN(avoidPenalty)) {
+      score += avoidPenalty;
+    }
   }
 
   // 好みの年代一致ボーナス
@@ -2325,7 +2360,7 @@ function normalizeSearchText(str) {
   return String(str ?? "")
     .normalize("NFKC")
     .toLowerCase()
-    .replace(/[・･\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~]+/g, "");
+    .replace(/[・･·\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~：]+/g, "");
 }
 
 function getFilteredMovies() {
@@ -2761,11 +2796,15 @@ function renderMovies() {
           ? "slot-top12"
           : m.selection_category === "観客カルト枠"
             ? "slot-cult"
-            : m.selection_category === "邦画実写枠" || m.selection_category === "日本映画枠"
+            : m.selection_category === "邦画実写枠" || m.selection_category === "日本映画枠" || m.selection_category === "邦画・非英語圏クラシック枠"
               ? "slot-japan"
               : m.selection_category === "日本アニメ枠"
                 ? "slot-jp-anime"
-                : "slot-genre";
+                : m.selection_category === "オスカー作品賞枠"
+                  ? "slot-oscar"
+                  : m.selection_category === "推し監督枠"
+                    ? "slot-favdir"
+                    : "slot-genre";
       const slotLabel =
         m.selection_category === "観客カルト枠"
           ? "🔥 観客カルト枠"
@@ -2775,7 +2814,13 @@ function renderMovies() {
               ? "🎌 日本アニメ枠"
               : m.selection_category === "日本映画枠"
                 ? "🇯🇵 日本映画枠"
-                : m.selection_category;
+                : m.selection_category === "邦画・非英語圏クラシック枠"
+                  ? "🌏 クラシック名作枠"
+                  : m.selection_category === "オスカー作品賞枠"
+                    ? "🏆 オスカー作品賞枠"
+                    : m.selection_category === "推し監督枠"
+                      ? "⭐ 推し監督枠"
+                      : m.selection_category;
       const matchScore = m._matchScore != null ? m._matchScore : computeMatchScore(m);
       const isHighMatch = matchScore >= 85;
       const catchcopyText = m.ai_catchcopy ? String(m.ai_catchcopy).trim() : "";

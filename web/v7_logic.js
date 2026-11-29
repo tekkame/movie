@@ -225,7 +225,180 @@
     return String(str ?? "")
       .normalize("NFKC")
       .toLowerCase()
-      .replace(/[・･\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~]+/g, "");
+      .replace(/[・･·\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~：]+/g, "");
+  }
+
+  function inferAwardsBonus(movie) {
+    if (movie && movie.awards_bonus != null && !Number.isNaN(Number(movie.awards_bonus))) {
+      return Math.max(0, Math.min(10, Number(movie.awards_bonus)));
+    }
+    const txt = String(movie?.awards_text || "").toLowerCase();
+    if (!txt || txt === "n/a") return 0;
+    if (
+      /won\s+\d+\s+oscar/.test(txt) ||
+      txt.includes("palme d'or") ||
+      txt.includes("golden lion") ||
+      txt.includes("golden bear")
+    ) {
+      return 10;
+    }
+    if (/nominated\s+for\s+\d+\s+oscar/.test(txt) || /won\s+\d+\s+(bafta|golden globe)/.test(txt)) {
+      return 5;
+    }
+    const winsMatch = txt.match(/(\d+)\s+win/);
+    const wins = winsMatch ? Number(winsMatch[1]) : 0;
+    if (wins >= 15) return 4;
+    if (wins >= 5) return 2.5;
+    if (wins >= 1) return 1;
+    return 0;
+  }
+
+  function computeMatchScore(movie, tasteProfile = {}, userSignals = null) {
+    const profile = tasteProfile || {};
+    const cw = Number(profile.critics_weight ?? 0.4);
+    const aw = Number(profile.audience_weight ?? 0.5);
+    const ww = Number(profile.awards_weight ?? 0.1);
+    const totalWeight = cw + aw + ww;
+    const normCw = totalWeight > 0 ? cw / totalWeight : 0.4;
+    const normAw = totalWeight > 0 ? aw / totalWeight : 0.5;
+    const normWw = totalWeight > 0 ? ww / totalWeight : 0.1;
+
+    const audience100 =
+      movie.imdb_rating != null ? Number(movie.imdb_rating) * 10 : Number(movie.composite_score || 70);
+    const criticValues = [movie.metascore, movie.rt_score]
+      .filter((v) => v != null && !Number.isNaN(Number(v)))
+      .map(Number);
+    const critic100 =
+      criticValues.length > 0
+        ? criticValues.reduce((a, b) => a + b, 0) / criticValues.length
+        : audience100 * 0.92;
+    const awards100 = inferAwardsBonus(movie) * 10;
+
+    let baseScore = critic100 * normCw + audience100 * normAw + awards100 * normWw;
+
+    if (criticValues.length === 0 && movie.imdb_votes != null && Number(movie.imdb_votes) < 80000) {
+      baseScore *= 0.85;
+    }
+
+    const genreWeights =
+      profile.genre_weights && typeof profile.genre_weights === "object" ? profile.genre_weights : {};
+    const movieGenres = Array.isArray(movie.genres) ? movie.genres : [];
+    const matchedGenreVals = [];
+    for (const g of movieGenres) {
+      if (genreWeights[g] != null && !Number.isNaN(Number(genreWeights[g]))) {
+        const val = Number(genreWeights[g]);
+        if (val > 0 && val <= 2.0 && !Number.isInteger(val)) {
+          matchedGenreVals.push((val - 1.0) * 15);
+        } else {
+          matchedGenreVals.push(val);
+        }
+      }
+    }
+    const genreAdjustment =
+      matchedGenreVals.length > 0
+        ? matchedGenreVals.reduce((a, b) => a + b, 0) / Math.sqrt(matchedGenreVals.length)
+        : 0;
+    let score = baseScore * 0.92 + Math.max(-10, Math.min(9, genreAdjustment));
+
+    // 日本アニメ別加点（Animation かつ original_language === 'ja'）
+    const hasAnimation = movieGenres.some((g) => String(g).trim().toLowerCase() === "animation");
+    const origLang = String(movie.original_language || "").trim().toLowerCase();
+    if (hasAnimation && origLang === "ja") {
+      const jpAnimeBonus = profile.jp_anime_bonus != null ? Number(profile.jp_anime_bonus) : 2.0;
+      if (!Number.isNaN(jpAnimeBonus)) {
+        score += jpAnimeBonus;
+      }
+    }
+
+    // お気に入り監督一致ボーナス
+    const favDirectors = Array.isArray(profile.favorite_directors)
+      ? profile.favorite_directors.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+      : [];
+    const movieDirectorLower = String(movie.director || "").toLowerCase();
+    if (movieDirectorLower && favDirectors.some((d) => movieDirectorLower.includes(d))) {
+      score += 5.5;
+    }
+
+    // 苦手監督減点（avoid_directors）
+    const avoidDirectors = Array.isArray(profile.avoid_directors)
+      ? profile.avoid_directors.map((d) => String(d).trim().toLowerCase()).filter(Boolean)
+      : [];
+    if (movieDirectorLower && avoidDirectors.some((d) => movieDirectorLower.includes(d))) {
+      const avoidPenalty =
+        profile.avoid_director_penalty != null ? Number(profile.avoid_director_penalty) : -8.0;
+      if (!Number.isNaN(avoidPenalty)) {
+        score += avoidPenalty;
+      }
+    }
+
+    // 好みの年代一致ボーナス
+    const prefDecades = Array.isArray(profile.preferred_decades) ? profile.preferred_decades : [];
+    if (movie.release_year && prefDecades.length > 0) {
+      const movieDecadeStart = Math.floor(Number(movie.release_year) / 10) * 10;
+      const movieDecadeStr = `${movieDecadeStart}s`;
+      const matchedDecade = prefDecades.some((d) => {
+        const s = String(d).trim();
+        return s === movieDecadeStr || s === String(movieDecadeStart);
+      });
+      if (matchedDecade) {
+        score += 3.0;
+      }
+    }
+
+    // 上映時間の好み
+    if (profile.max_preferred_runtime != null && movie.runtime_minutes != null) {
+      const maxRt = Number(profile.max_preferred_runtime);
+      const rt = Number(movie.runtime_minutes);
+      if (!Number.isNaN(maxRt) && maxRt > 0) {
+        if (rt <= maxRt) {
+          score += 1.5;
+        } else {
+          const excess = rt - maxRt;
+          score -= Math.min(8, Math.ceil(excess / 10) * 2);
+        }
+      }
+    }
+
+    // ユーザー★評価履歴からの個人補正
+    if (userSignals && userSignals.ratedCount > 0) {
+      let personalDelta = 0;
+      const genreCountMap = new Map((userSignals.genreStats || []).map((gs) => [gs.genre, gs]));
+      const gDeltas = [];
+      for (const g of movieGenres) {
+        const st = genreCountMap.get(g);
+        if (st) {
+          gDeltas.push(st.deltaSum / (st.count + 3));
+        }
+      }
+      if (gDeltas.length > 0) {
+        const gAvg = gDeltas.reduce((a, b) => a + b, 0) / gDeltas.length;
+        personalDelta += Math.max(-3.0, Math.min(3.0, gAvg * 3.0));
+      }
+      if (movie.director) {
+        const dirCountMap = new Map((userSignals.directorStats || []).map((ds) => [ds.key, ds]));
+        for (const d of String(movie.director).split(",").map((s) => s.trim().toLowerCase())) {
+          const st = dirCountMap.get(d);
+          if (st) {
+            personalDelta += Math.max(-4.0, Math.min(4.0, (st.deltaSum / (st.count + 2)) * 4.5));
+          }
+        }
+      }
+      if (movie.release_year && userSignals.decadeScores) {
+        const decKey = String(Math.floor(Number(movie.release_year) / 10) * 10);
+        if (userSignals.decadeScores[decKey]) {
+          const shrunk = userSignals.decadeScores[decKey] / 12;
+          personalDelta += Math.max(-1.5, Math.min(1.5, shrunk * 1.5));
+        }
+      }
+      score += Math.max(-6.0, Math.min(6.0, personalDelta));
+    }
+
+    // 上位域（91%超）をソフト圧縮して99%への張り付きを防ぐ
+    if (score > 91) {
+      score = 91 + (score - 91) * 0.55;
+    }
+
+    return Math.round(Math.max(0, Math.min(99, score)));
   }
 
   return {
@@ -239,5 +412,7 @@
     mergeSimilarUnwatchedMovies,
     isMovieMissingColumnError,
     normalizeSearchText,
+    inferAwardsBonus,
+    computeMatchScore,
   };
 });

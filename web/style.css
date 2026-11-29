@@ -976,6 +976,18 @@ textarea::placeholder {
   border: 1px solid rgba(192, 132, 252, 0.52);
 }
 
+.slot-oscar {
+  background: rgba(234, 179, 8, 0.28);
+  color: #fef08a;
+  border: 1px solid rgba(250, 204, 21, 0.6);
+}
+
+.slot-favdir {
+  background: rgba(16, 185, 129, 0.24);
+  color: #a7f3d0;
+  border: 1px solid rgba(52, 211, 153, 0.55);
+}
+
 .poster-bottom-badges {
   position: absolute;
   left: 9px;

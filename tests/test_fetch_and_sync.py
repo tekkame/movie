@@ -690,6 +690,101 @@ class TestFetchAndSync(unittest.TestCase):
         for col in ("ai_catchcopy", "vibe_scores", "similar_ids", "map_x", "map_y"):
             self.assertNotIn(col, merged[0])
 
+    def test_download_imdb_candidates_1950_to_1979_limits_to_15_and_uses_5000_vote_threshold(self) -> None:
+        rows_r = ["tconst\taverageRating\tnumVotes"]
+        rows_b = ["tconst\ttitleType\tprimaryTitle\toriginalTitle\tisAdult\tstartYear\tendYear\truntimeMinutes\tgenres"]
+        for i in range(25):
+            iid = f"tt_1972_{i:02d}"
+            rows_r.append(f"{iid}\t{8.5 - i * 0.05:.1f}\t{6000 + i * 1000}")
+            rows_b.append(f"{iid}\tmovie\tClassic {i}\tClassic {i}\t0\t1972\t\\N\t120\tDrama")
+        # 5,000票未満（4,000票）は非日本映画なら除外される
+        rows_r.append("tt_1972_low\t8.9\t4000")
+        rows_b.append("tt_1972_low\tmovie\tLow Vote Classic\tLow Vote Classic\t0\t1972\t\\N\t110\tDrama")
+        # 日本映画Discover候補なら1,500票以上で残る
+        rows_r.append("tt_1972_jp\t7.8\t2000")
+        rows_b.append("tt_1972_jp\tmovie\tJP Classic\tJP Classic\t0\t1972\t\\N\t110\tDrama")
+
+        with patch.object(
+            fetch_and_sync.requests,
+            "get",
+            side_effect=[
+                _make_gz_response("\n".join(rows_r) + "\n"),
+                _make_gz_response("\n".join(rows_b) + "\n"),
+            ],
+        ):
+            res = fetch_and_sync.download_imdb_candidates(
+                1972,
+                1972,
+                jp_discover_by_year=({1972: {"tt_1972_jp"}}, {}),
+            )
+
+        ids = {m["imdb_id"] for m in res[1972]}
+        self.assertLessEqual(len(res[1972]), 15)
+        self.assertIn("tt_1972_jp", ids)
+        self.assertNotIn("tt_1972_low", ids)
+
+    def test_select_oscar_and_favorite_director_extras_respects_thresholds_and_cap_4(self) -> None:
+        extra_catalog = {
+            "tt0086879": {
+                "imdb_id": "tt0086879",
+                "release_year": 1984,
+                "title_en": "Amadeus",
+                "genres": ["Biography", "Drama", "Music"],
+                "imdb_rating": 8.4,
+                "imdb_votes": 440000,
+            },
+            "tt0138097": {
+                "imdb_id": "tt0138097",
+                "release_year": 1998,
+                "title_en": "Shakespeare in Love",
+                "genres": ["Comedy", "Drama", "Romance"],
+                "imdb_rating": 7.1,
+                "imdb_votes": 240000,
+            },
+            # 推し監督（Nolan想定）6本: 上位4本だけ追加され、7.2未満や1万票未満は除外
+            "tt_nolan_1": {"imdb_id": "tt_nolan_1", "release_year": 2006, "title_en": "The Prestige", "genres": ["Drama", "Mystery"], "imdb_rating": 8.5, "imdb_votes": 1400000},
+            "tt_nolan_2": {"imdb_id": "tt_nolan_2", "release_year": 2002, "title_en": "Insomnia", "genres": ["Drama", "Thriller"], "imdb_rating": 7.2, "imdb_votes": 330000},
+            "tt_nolan_3": {"imdb_id": "tt_nolan_3", "release_year": 1998, "title_en": "Following", "genres": ["Crime", "Mystery"], "imdb_rating": 7.5, "imdb_votes": 100000},
+            "tt_nolan_4": {"imdb_id": "tt_nolan_4", "release_year": 2000, "title_en": "Memento", "genres": ["Mystery", "Thriller"], "imdb_rating": 8.4, "imdb_votes": 1300000},
+            "tt_nolan_5": {"imdb_id": "tt_nolan_5", "release_year": 2020, "title_en": "Tenet", "genres": ["Action", "Sci-Fi"], "imdb_rating": 7.3, "imdb_votes": 600000},
+            "tt_nolan_low": {"imdb_id": "tt_nolan_low", "release_year": 1997, "title_en": "Doodlebug", "genres": ["Mystery"], "imdb_rating": 7.0, "imdb_votes": 20000},
+            # 日本人推し監督（岩井俊二想定）: 7.0以上 かつ 1,500票以上ならOK
+            "tt_iwai_1": {"imdb_id": "tt_iwai_1", "release_year": 2004, "title_en": "Hana and Alice", "genres": ["Comedy", "Drama"], "original_language": "ja", "imdb_rating": 7.4, "imdb_votes": 3500},
+        }
+        omdb_cache = {
+            "tt_nolan_1": {"metascore": 66, "rt_score": 77, "director": "Christopher Nolan"},
+            "tt_nolan_2": {"metascore": 78, "rt_score": 92, "director": "Christopher Nolan"},
+            "tt_nolan_3": {"metascore": 60, "rt_score": 81, "director": "Christopher Nolan"},
+            "tt_nolan_4": {"metascore": 83, "rt_score": 93, "director": "Christopher Nolan"},
+            "tt_nolan_5": {"metascore": 69, "rt_score": 70, "director": "Christopher Nolan"},
+            "tt_iwai_1": {"country": "Japan", "language": "Japanese", "director": "Shunji Iwai"},
+        }
+        fav_map = {
+            "Christopher Nolan": ["tt_nolan_1", "tt_nolan_2", "tt_nolan_3", "tt_nolan_4", "tt_nolan_5", "tt_nolan_low"],
+            "Shunji Iwai": ["tt_iwai_1"],
+        }
+
+        extras = fetch_and_sync.select_oscar_and_favorite_director_extras(
+            already_selected_ids={"tt_nolan_4"},  # Memento は既に収録済み
+            extra_catalog=extra_catalog,
+            favorite_director_imdb_ids=fav_map,
+            omdb_cache=omdb_cache,
+            max_per_director=4,
+        )
+        by_id = {m["imdb_id"]: m for m in extras}
+        # Oscar: Amadeus(8.4)は追加、Shakespeare in Love(7.1)は除外
+        self.assertIn("tt0086879", by_id)
+        self.assertEqual(by_id["tt0086879"]["selection_category"], "オスカー作品賞枠")
+        self.assertNotIn("tt0138097", by_id)
+        # Nolan: Mementoは既存なので除外、Nolan_low(7.0)は7.2未満で除外、残り4本すべて追加
+        nolan_added = [m for m in extras if m.get("director") == "Christopher Nolan"]
+        self.assertEqual(len(nolan_added), 4)
+        self.assertNotIn("tt_nolan_4", by_id)
+        self.assertNotIn("tt_nolan_low", by_id)
+        # 岩井俊二: 邦画基準で追加
+        self.assertIn("tt_iwai_1", by_id)
+        self.assertEqual(by_id["tt_iwai_1"]["selection_category"], "推し監督枠")
+
 
 if __name__ == "__main__":
     unittest.main()

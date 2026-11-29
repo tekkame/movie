@@ -33,9 +33,35 @@ import requests
 from dotenv import load_dotenv
 
 try:
-    from scoring import parse_awards_bonus, select_yearly_top20, select_yearly_top25
+    from scoring import (
+        FAVORITE_DIRECTOR_CATEGORY,
+        OSCAR_BEST_PICTURE_CATEGORY,
+        OSCAR_BEST_PICTURE_IMDB_IDS,
+        OSCAR_MIN_IMDB_RATING,
+        compute_composite_score,
+        is_eligible_oscar_best_picture,
+        parse_awards_bonus,
+        select_yearly_classic_top5,
+        select_yearly_movies,
+        select_yearly_top20,
+        select_yearly_top25,
+        target_count_for_year,
+    )
 except ImportError:
-    from pipeline.scoring import parse_awards_bonus, select_yearly_top20, select_yearly_top25
+    from pipeline.scoring import (
+        FAVORITE_DIRECTOR_CATEGORY,
+        OSCAR_BEST_PICTURE_CATEGORY,
+        OSCAR_BEST_PICTURE_IMDB_IDS,
+        OSCAR_MIN_IMDB_RATING,
+        compute_composite_score,
+        is_eligible_oscar_best_picture,
+        parse_awards_bonus,
+        select_yearly_classic_top5,
+        select_yearly_movies,
+        select_yearly_top20,
+        select_yearly_top25,
+        target_count_for_year,
+    )
 
 try:
     from mood_tagger import generate_mood_tags
@@ -226,6 +252,7 @@ KNOWN_OMDB_SEED_DATA: dict[str, dict[str, Any]] = {
 
 DEFAULT_MANUAL_PICKS_PATH = Path(__file__).resolve().parent / "manual_picks.txt"
 DEFAULT_COUNTRY_MAP_PATH = Path(__file__).resolve().parent.parent / "web" / "country_map.json"
+DEFAULT_TASTE_PROFILE_PATH = Path(__file__).resolve().parent.parent / "web" / "taste_profile.json"
 
 
 def load_manual_picks(filepath: str | Path | None = None) -> set[str]:
@@ -245,6 +272,21 @@ def load_manual_picks(filepath: str | Path | None = None) -> set[str]:
         if token.startswith("tt") and token[2:].isdigit():
             picks.add(token)
     return picks
+
+
+def load_favorite_directors(filepath: str | Path | None = None) -> list[str]:
+    """
+    web/taste_profile.json から favorite_directors リストを読み込む。
+    """
+    path = Path(filepath) if filepath is not None else DEFAULT_TASTE_PROFILE_PATH
+    if not path.exists():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        dirs = data.get("favorite_directors") or []
+        return [str(d).strip() for d in dirs if str(d).strip()]
+    except Exception:
+        return []
 
 
 def _extract_unknown_pgrst204_column(status_code: int, body_text: str) -> Optional[str]:
@@ -333,6 +375,7 @@ class SupabaseClient:
 
     def __init__(self, url: str, service_role_key: str) -> None:
         self.base_url = normalize_supabase_url(url) + "/rest/v1"
+        self.session = requests.Session()
         self.headers = build_supabase_headers(
             service_role_key,
             extra={"Prefer": "resolution=merge-duplicates"},
@@ -347,7 +390,7 @@ class SupabaseClient:
                 "Range-Unit": "items",
                 "Range": f"{offset}-{offset + page_size - 1}",
             }
-            resp = requests.get(
+            resp = self.session.get(
                 f"{self.base_url}/{table}",
                 params={"select": select},
                 headers=headers,
@@ -373,7 +416,7 @@ class SupabaseClient:
                     if omitted_cols
                     else chunk
                 )
-                resp = requests.post(
+                resp = self.session.post(
                     f"{self.base_url}/{table}",
                     headers=self.headers,
                     json=payload,
@@ -405,7 +448,7 @@ class SupabaseClient:
             payload = {k: v for k, v in fields.items() if k not in skip}
             if not payload:
                 return
-            resp = requests.patch(
+            resp = self.session.patch(
                 f"{self.base_url}/{table}",
                 params={"imdb_id": f"eq.{imdb_id}"},
                 headers=self.headers,
@@ -430,7 +473,7 @@ class SupabaseClient:
         for i in range(0, len(imdb_ids), chunk_size):
             chunk = imdb_ids[i : i + chunk_size]
             in_expr = f"({','.join(chunk)})"
-            resp = requests.delete(
+            resp = self.session.delete(
                 f"{self.base_url}/{table}",
                 params={"imdb_id": f"in.{in_expr}"},
                 headers=self.headers,
@@ -584,6 +627,113 @@ def _unpack_jp_discover_maps(
     return {}, {}
 
 
+def fetch_tmdb_favorite_director_imdb_ids(
+    favorite_directors: list[str],
+    tmdb_api_key: str,
+    start_year: int = 1950,
+    end_year: int | None = None,
+) -> dict[str, list[str]]:
+    """
+    TMDB /search/person + /person/{id}/movie_credits (job == 'Director') を使って、
+    各推し監督の長編映画候補（start_year〜end_year）の IMDb ID リストを探索する。
+    返り値: {director_name: [imdb_id, ...]}
+    """
+    if not tmdb_api_key or not favorite_directors:
+        return {}
+
+    ref_end_year = end_year if end_year is not None else dt.date.today().year
+    headers = {"accept": "application/json"}
+    use_bearer = tmdb_api_key.startswith("eyJ")
+    if use_bearer:
+        headers["Authorization"] = f"Bearer {tmdb_api_key}"
+
+    result: dict[str, list[str]] = {}
+    sess = requests.Session()
+    for director_name in favorite_directors:
+        clean_name = str(director_name).strip()
+        if not clean_name:
+            continue
+        try:
+            search_params: dict[str, Any] = {"query": clean_name, "language": "en-US", "page": 1}
+            if not use_bearer:
+                search_params["api_key"] = tmdb_api_key
+            s_resp = sess.get(
+                f"{TMDB_API_BASE}/search/person",
+                headers=headers,
+                params=search_params,
+                timeout=15,
+            )
+            s_resp.raise_for_status()
+            people = s_resp.json().get("results") or []
+            if not people:
+                continue
+            # 監督(Directing)または名前完全一致を優先
+            best_person = next(
+                (p for p in people if str(p.get("name") or "").strip().lower() == clean_name.lower() and p.get("known_for_department") == "Directing"),
+                None,
+            ) or next(
+                (p for p in people if p.get("known_for_department") == "Directing"),
+                people[0],
+            )
+            person_id = best_person.get("id")
+            if not person_id:
+                continue
+
+            c_params = {} if use_bearer else {"api_key": tmdb_api_key}
+            c_resp = sess.get(
+                f"{TMDB_API_BASE}/person/{person_id}/movie_credits",
+                headers=headers,
+                params=c_params,
+                timeout=15,
+            )
+            c_resp.raise_for_status()
+            crew = c_resp.json().get("crew") or []
+            directed = [
+                c
+                for c in crew
+                if c.get("job") == "Director" and c.get("id")
+            ]
+            # 人気順・投票数順でソートし、短編/未公開を除きつつ代表作を優先探索（最大25本までexternal_ids照会）
+            directed.sort(
+                key=lambda c: (float(c.get("vote_count") or 0), float(c.get("popularity") or 0)),
+                reverse=True,
+            )
+            imdb_ids: list[str] = []
+            seen_ids: set[str] = set()
+            for credit in directed:
+                rel_date = str(credit.get("release_date") or "")
+                if len(rel_date) >= 4 and rel_date[:4].isdigit():
+                    yr = int(rel_date[:4])
+                    if yr < start_year or yr > ref_end_year:
+                        continue
+                tid = credit["id"]
+                ext_params = {} if use_bearer else {"api_key": tmdb_api_key}
+                try:
+                    ext_resp = sess.get(
+                        f"{TMDB_API_BASE}/movie/{tid}/external_ids",
+                        headers=headers,
+                        params=ext_params,
+                        timeout=15,
+                    )
+                    ext_resp.raise_for_status()
+                    iid = ext_resp.json().get("imdb_id")
+                    if iid and str(iid).startswith("tt") and iid not in seen_ids:
+                        imdb_ids.append(str(iid))
+                        seen_ids.add(str(iid))
+                except Exception:
+                    continue
+                if len(imdb_ids) >= 25:
+                    break
+                time.sleep(0.015)
+            if imdb_ids:
+                result[clean_name] = imdb_ids
+            time.sleep(0.02)
+        except Exception as exc:
+            print(f"  [WARN] 推し監督探索スキップ ({clean_name}): {exc}", file=sys.stderr)
+
+    return result
+
+
 def select_year_candidates_multibucket(
     items: list[dict[str, Any]],
     year: int,
@@ -596,6 +746,7 @@ def select_year_candidates_multibucket(
 ) -> list[dict[str, Any]]:
     """
     1年分の候補を以下の構造で抽出し、人気カルト作・邦画実写・日本アニメ・ジャンル傑作の取りこぼしを防ぐ:
+      - 1950〜1979年のクラシック年代は OMDb API 枠節約のため各年15本程度（上位8 + カルト4 + 邦画/非英語3）に絞る
       - 枠0（manual_picks.txt 無条件収録枠）: manual_picks に含まれる作品は投票数・スコア不問で無条件収録
       - 枠3a（邦画実写Discover候補）: jp_live_discover_ids に含まれ Animation でない作品
         （投票数 >= 1,500、直近2年は >= 1,000）を候補プールに必ず合流。
@@ -609,11 +760,14 @@ def select_year_candidates_multibucket(
       - 枠4（人気カルト候補: imdb_votes >= 80,000 かつ imdb_rating >= 7.0）: 未選出の中から
         人気・評価上位枠が候補プールから漏れないように合流。
     """
+    is_classic_era = 1950 <= int(year) <= 1979
+    effective_cap = min(candidates_per_year, 15) if is_classic_era else candidates_per_year
+
     manual_set = manual_picks or set()
     jp_live_set = set(jp_live_discover_ids or set()) | set(jp_discover_ids or set())
     jp_anime_set = set(jp_anime_discover_ids or set())
     ref_year = current_year if current_year is not None else dt.date.today().year
-    min_votes = 3000 if year >= ref_year - 1 else 10000
+    min_votes = 3000 if year >= ref_year - 1 else (5000 if is_classic_era else 10000)
     genre_pop_min_votes = max(15000, min_votes * 3) if year >= ref_year - 1 else 50000
     jp_live_min_votes = 1000 if year >= ref_year - 1 else 1500
     jp_anime_min_votes = 2000 if year >= ref_year - 1 else 5000
@@ -629,7 +783,7 @@ def select_year_candidates_multibucket(
             selected.append(entry)
             seen.add(entry["imdb_id"])
 
-    if len(items) <= candidates_per_year:
+    if len(items) <= effective_cap:
         rest = sorted(
             [x for x in items if x["imdb_id"] not in seen],
             key=lambda x: (float(x["imdb_rating"]), int(x["imdb_votes"])),
@@ -641,6 +795,66 @@ def select_year_candidates_multibucket(
                 entry["original_language"] = "ja"
             selected.append(entry)
         return selected
+
+    if is_classic_era:
+        # 1950〜1979年クラシック用コンパクト候補（各年最大15本程度）:
+        # 1) 邦画Discover候補（上位3本）
+        jp_classic = [
+            x
+            for x in items
+            if (x["imdb_id"] in jp_live_set or x["imdb_id"] in jp_anime_set)
+            and x["imdb_id"] not in seen
+            and int(x.get("imdb_votes") or 0) >= 1500
+        ]
+        jp_classic.sort(key=lambda x: (float(x["imdb_rating"]), int(x["imdb_votes"])), reverse=True)
+        for x in jp_classic[:3]:
+            entry = dict(x)
+            if not entry.get("original_language"):
+                entry["original_language"] = "ja"
+            selected.append(entry)
+            seen.add(entry["imdb_id"])
+
+        # 2) 高評価・信頼度加重スコア順（上位8本）
+        classic_top = [x for x in items if x["imdb_id"] not in seen and int(x.get("imdb_votes") or 0) >= 5000]
+        classic_top.sort(
+            key=lambda x: (
+                float(x["imdb_rating"]) * min(1.0, 0.85 + 0.03 * math.log10(max(int(x["imdb_votes"]), 1))),
+                float(x["imdb_rating"]) + 0.35 * math.log10(max(int(x["imdb_votes"]), 1)),
+                int(x["imdb_votes"]),
+            ),
+            reverse=True,
+        )
+        for x in classic_top[:8]:
+            selected.append(x)
+            seen.add(x["imdb_id"])
+
+        # 3) 人気カルト枠候補（投票数上位4本）
+        classic_cult = [
+            x
+            for x in items
+            if x["imdb_id"] not in seen
+            and int(x.get("imdb_votes") or 0) >= 15000
+            and float(x.get("imdb_rating") or 0.0) >= 7.0
+        ]
+        classic_cult.sort(
+            key=lambda x: (
+                float(x["imdb_rating"]) * 10.0 + min(15.0, math.log10(max(int(x["imdb_votes"]), 1)) * 3.0),
+                int(x["imdb_votes"]),
+            ),
+            reverse=True,
+        )
+        for x in classic_cult[:4]:
+            selected.append(x)
+            seen.add(x["imdb_id"])
+
+        if len(selected) < effective_cap:
+            for x in classic_top:
+                if len(selected) >= effective_cap:
+                    break
+                if x["imdb_id"] not in seen:
+                    selected.append(x)
+                    seen.add(x["imdb_id"])
+        return selected[:effective_cap]
 
     # 枠3a: TMDB Discoverで確保した邦画実写候補（1,500票以上 / 直近2年は1,000票以上）
     jp_live_candidates = [
@@ -745,10 +959,10 @@ def select_year_candidates_multibucket(
         selected.append(x)
         seen.add(x["imdb_id"])
 
-    # まだ candidates_per_year 未満なら枠1の次点で埋める
-    if len(selected) < candidates_per_year:
+    # まだ effective_cap 未満なら枠1の次点で埋める
+    if len(selected) < effective_cap:
         for x in remaining_for_slot1:
-            if len(selected) >= candidates_per_year:
+            if len(selected) >= effective_cap:
                 break
             if x["imdb_id"] in seen:
                 continue
@@ -766,14 +980,20 @@ def download_imdb_candidates(
     manual_picks: set[str] | None = None,
     tmdb_api_key: str | None = None,
     jp_discover_by_year: dict[int, set[str]] | tuple[dict[int, set[str]], dict[int, set[str]]] | None = None,
-) -> dict[int, list[dict[str, Any]]]:
+    extra_imdb_ids: set[str] | None = None,
+    return_extra_catalog: bool = False,
+) -> dict[int, list[dict[str, Any]]] | tuple[dict[int, list[dict[str, Any]]], dict[str, dict[str, Any]]]:
     """
     IMDb非商用TSVデータセットをストリーミング読み込みし、
     各年ごとの一次候補をマルチバケット（枠0 manual_picks ＋ 邦画実写/日本アニメDiscover ＋
     枠1 上位35本 ＋ 枠2 ジャンル人気作15本 ＋ 人気カルト枠）で抽出する。
+    1950〜1979年は一次候補を各年15本程度（IMDb投票数 5,000票以上、日本映画 1,500票以上）に絞る。
+    extra_imdb_ids（オスカー作品賞・推し監督作品等）が指定された場合は、そのメタデータも
+    extra_catalog ({imdb_id: entry}) に収集して返す（return_extra_catalog=True 時）。
     """
     current_year = dt.date.today().year
     manual_set = manual_picks if manual_picks is not None else load_manual_picks()
+    extra_set = set(extra_imdb_ids or set()) | set(OSCAR_BEST_PICTURE_IMDB_IDS.keys())
     if jp_discover_by_year is None and tmdb_api_key:
         print("[1/4] TMDB Discover で各年の日本映画（実写・アニメ2系統）上位候補を取得中...", flush=True)
         jp_discover_by_year = fetch_tmdb_japanese_candidates_by_year(
@@ -804,16 +1024,17 @@ def download_imdb_candidates(
             for row in reader:
                 tconst = row["tconst"]
                 votes = int(row["numVotes"])
-                if votes < 1000 and tconst not in manual_set:
+                if votes < 1000 and tconst not in manual_set and tconst not in extra_set:
                     continue
                 ratings_map[tconst] = (float(row["averageRating"]), votes)
 
-    print(f"  -> 投票数1,000以上（＋手動指定）の作品: {len(ratings_map):,}件", flush=True)
+    print(f"  -> 投票数1,000以上（＋手動・特別枠）の作品: {len(ratings_map):,}件", flush=True)
     print("[1/4] IMDb basics データセットから対象年代の長編映画を抽出中...", flush=True)
 
     excluded_genres = build_excluded_genres(include_animation=include_animation)
 
     by_year: dict[int, list[dict[str, Any]]] = defaultdict(list)
+    extra_catalog: dict[str, dict[str, Any]] = {}
     with requests.get(IMDB_BASICS_URL, stream=True, timeout=180) as resp:
         resp.raise_for_status()
         with gzip.GzipFile(fileobj=resp.raw) as gz:
@@ -821,6 +1042,7 @@ def download_imdb_candidates(
             for row in reader:
                 tconst = row["tconst"]
                 is_manual = tconst in manual_set
+                is_extra = tconst in extra_set
                 is_jp_live_discover = tconst in all_live_ids or tconst in live_map.get(
                     int(row["startYear"]) if row["startYear"].isdigit() else -1,
                     set(),
@@ -831,36 +1053,61 @@ def download_imdb_candidates(
                 )
                 if row["titleType"] != "movie" or (row["isAdult"] != "0" and not is_manual):
                     continue
-                if tconst not in ratings_map and not is_manual:
+                if tconst not in ratings_map and not is_manual and not is_extra:
                     continue
                 year_str = row["startYear"]
                 if not year_str.isdigit():
                     continue
                 year = int(year_str)
-                if year < start_year or year > end_year:
-                    continue
 
                 raw_genres = row["genres"]
                 genres = [] if raw_genres == "\\N" else [g.strip() for g in raw_genres.split(",")]
+                rating, votes = ratings_map.get(tconst, (7.0, 0))
+                runtime_str = row["runtimeMinutes"]
+                runtime = int(runtime_str) if runtime_str.isdigit() else None
+
+                # オスカー作品賞・推し監督候補のメタデータは年代範囲外(1950..current)も含めて保持
+                if is_extra and 1950 <= year <= current_year:
+                    if not (any(g in excluded_genres for g in genres) and not is_manual):
+                        if runtime is None or runtime >= 60 or is_manual:
+                            extra_entry: dict[str, Any] = {
+                                "imdb_id": tconst,
+                                "release_year": year,
+                                "title_en": row["primaryTitle"],
+                                "original_title": row["originalTitle"],
+                                "runtime_minutes": runtime,
+                                "genres": genres,
+                                "imdb_rating": rating,
+                                "imdb_votes": votes,
+                            }
+                            if is_jp_live_discover or is_jp_anime_discover:
+                                extra_entry["original_language"] = "ja"
+                            extra_catalog[tconst] = extra_entry
+
+                if year < start_year or year > end_year:
+                    continue
+
                 if not is_manual and any(g in excluded_genres for g in genres):
                     continue
 
                 is_anim = any(g.lower() == "animation" for g in genres)
-                rating, votes = ratings_map.get(tconst, (7.0, 0))
-                # 邦画実写候補は 1,500票以上（直近2年は 1,000票以上）に緩和
-                # 日本アニメ候補は従来通り 5,000票以上（直近2年は 2,000票以上）
-                # それ以外は従来通り 10,000票以上（直近2年は 3,000票以上）
+                # 1950〜1979年は 5,000票以上（日本映画は 1,500票以上）
+                # 1980〜現在は 10,000票以上（直近2年は 3,000票以上 / 邦画実写 1,500票 / 日本アニメ 5,000票）
+                is_classic_era = 1950 <= year <= 1979
                 if is_jp_live_discover and not is_anim:
                     min_votes = 1000 if year >= current_year - 1 else 1500
                 elif is_jp_anime_discover or (is_jp_live_discover and is_anim):
-                    min_votes = 2000 if year >= current_year - 1 else 5000
+                    if is_classic_era:
+                        min_votes = 1500
+                    else:
+                        min_votes = 2000 if year >= current_year - 1 else 5000
+                elif is_classic_era:
+                    min_votes = 5000
                 else:
                     min_votes = 3000 if year >= current_year - 1 else 10000
                 if votes < min_votes and not is_manual:
                     continue
 
-                runtime_str = row["runtimeMinutes"]
-                runtime = int(runtime_str) if runtime_str.isdigit() else None
                 if runtime is not None and runtime < 60 and not is_manual:
                     continue
 
@@ -895,6 +1142,8 @@ def download_imdb_candidates(
 
     total = sum(len(v) for v in pruned.values())
     print(f"  -> 一次候補抽出完了: {len(pruned)}年分 / 計 {total:,}本", flush=True)
+    if return_extra_catalog:
+        return pruned, extra_catalog
     return pruned
 
 
@@ -905,8 +1154,13 @@ def _parse_int_or_none(val: str | None) -> int | None:
     return int(digits) if digits else None
 
 
-def fetch_omdb_detail(imdb_id: str, omdb_api_key: str) -> dict[str, Any] | None:
-    resp = requests.get(
+def fetch_omdb_detail(
+    imdb_id: str,
+    omdb_api_key: str,
+    session: requests.Session | None = None,
+) -> dict[str, Any] | None:
+    requester = session if session is not None else requests
+    resp = requester.get(
         OMDB_API_URL,
         params={"i": imdb_id, "apikey": omdb_api_key},
         timeout=20,
@@ -949,7 +1203,12 @@ def fetch_omdb_detail(imdb_id: str, omdb_api_key: str) -> dict[str, Any] | None:
     }
 
 
-def fetch_tmdb_jp_metadata(imdb_id: str, tmdb_api_key: str) -> dict[str, Any]:
+def fetch_tmdb_jp_metadata(
+    imdb_id: str,
+    tmdb_api_key: str,
+    session: requests.Session | None = None,
+) -> dict[str, Any]:
+    requester = session if session is not None else requests
     headers = {"accept": "application/json"}
     params: dict[str, Any] = {"external_source": "imdb_id", "language": "ja-JP"}
     if tmdb_api_key.startswith("eyJ"):
@@ -957,7 +1216,7 @@ def fetch_tmdb_jp_metadata(imdb_id: str, tmdb_api_key: str) -> dict[str, Any]:
     else:
         params["api_key"] = tmdb_api_key
 
-    find_resp = requests.get(
+    find_resp = requester.get(
         f"{TMDB_API_BASE}/find/{imdb_id}",
         headers=headers,
         params=params,
@@ -973,7 +1232,7 @@ def fetch_tmdb_jp_metadata(imdb_id: str, tmdb_api_key: str) -> dict[str, Any]:
 
     # 日本の配信サービス情報（JustWatch連携）を取得
     prov_params = {} if tmdb_api_key.startswith("eyJ") else {"api_key": tmdb_api_key}
-    prov_resp = requests.get(
+    prov_resp = requester.get(
         f"{TMDB_API_BASE}/movie/{tmdb_id}/watch/providers",
         headers=headers,
         params=prov_params,
@@ -1066,6 +1325,8 @@ def compute_newly_flatrate_update(
 
 def refresh_all_jp_providers(sb: SupabaseClient, tmdb_api_key: str) -> None:
     """Supabaseに収録済みの全映画の日本配信状況（JP Watch Providers）と新着見放題を最新化する"""
+    from concurrent.futures import ThreadPoolExecutor, as_completed
+
     print("[4/4] 収録済み全作品の日本配信状況を最新化中...", flush=True)
     try:
         existing = sb.select_all(
@@ -1084,13 +1345,22 @@ def refresh_all_jp_providers(sb: SupabaseClient, tmdb_api_key: str) -> None:
 
     now_dt = dt.datetime.now(dt.timezone.utc)
     now_iso = now_dt.isoformat()
-    updates: list[dict[str, Any]] = []
-    for row in existing:
+    import threading
+    thread_local = threading.local()
+
+    def _get_session() -> requests.Session:
+        s = getattr(thread_local, "session", None)
+        if s is None:
+            s = requests.Session()
+            thread_local.session = s
+        return s
+
+    def _fetch_one(row: dict[str, Any]) -> dict[str, Any] | None:
         tmdb_id = row.get("tmdb_id")
         if not tmdb_id:
-            continue
+            return None
         try:
-            resp = requests.get(
+            resp = _get_session().get(
                 f"{TMDB_API_BASE}/movie/{tmdb_id}/watch/providers",
                 headers=headers,
                 params=prov_params,
@@ -1104,32 +1374,89 @@ def refresh_all_jp_providers(sb: SupabaseClient, tmdb_api_key: str) -> None:
                 "buy": [p["provider_name"] for p in (jp.get("buy") or []) if p.get("provider_name")],
                 "link": jp.get("link"),
             }
+            prev_providers = row.get("jp_providers")
+            prev_newly = row.get("newly_flatrate_providers") or []
+            prev_newly_at = row.get("newly_flatrate_at")
             newly_provs, newly_at = compute_newly_flatrate_update(
-                prev_providers=row.get("jp_providers"),
+                prev_providers=prev_providers,
                 new_providers=new_providers,
-                prev_newly_providers=row.get("newly_flatrate_providers"),
-                prev_newly_at=row.get("newly_flatrate_at"),
+                prev_newly_providers=prev_newly,
+                prev_newly_at=prev_newly_at,
                 now_dt=now_dt,
                 retention_days=14,
             )
-            updates.append(
-                {
-                    "imdb_id": row["imdb_id"],
+            changed = (
+                new_providers != prev_providers
+                or newly_provs != list(prev_newly)
+                or newly_at != prev_newly_at
+            )
+            return {
+                "imdb_id": row["imdb_id"],
+                "changed": changed,
+                "payload": {
                     "jp_providers": new_providers,
                     "newly_flatrate_providers": newly_provs,
                     "newly_flatrate_at": newly_at,
                     "updated_at": now_iso,
-                }
-            )
-            time.sleep(0.04)  # TMDBレート制限に優しい間隔
+                },
+            }
         except Exception as exc:
             print(f"  [WARN] 配信取得スキップ ({row['imdb_id']}): {exc}", file=sys.stderr)
+            return None
+
+    results: list[dict[str, Any]] = []
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [pool.submit(_fetch_one, row) for row in existing if row.get("tmdb_id")]
+        for idx, fut in enumerate(as_completed(futures), start=1):
+            res = fut.result()
+            if res is not None:
+                results.append(res)
+            if idx % 300 == 0:
+                print(f"  -> 配信取得進捗: {idx}/{len(futures)}件", flush=True)
+
+    to_patch = [r for r in results if r["changed"]]
+    if not to_patch and results:
+        to_patch = [results[0]]
 
     omitted_cols: set[str] = set()
-    for item in updates:
-        imdb_id = item.pop("imdb_id")
-        sb.patch_by_imdb_id("movies", imdb_id, item, omitted_cols=omitted_cols)
-    print(f"  -> 配信状況の更新完了: {len(updates):,}件", flush=True)
+    if to_patch:
+        # 先頭1件でカラム有無(omitted_cols)を確認してから残りを並列PATCH
+        first = to_patch[0]
+        sb.patch_by_imdb_id("movies", first["imdb_id"], first["payload"], omitted_cols=omitted_cols)
+        if len(to_patch) > 1:
+            patch_lock = threading.Lock()
+
+            def _patch_one(item: dict[str, Any]) -> None:
+                url = f"{sb.base_url}/movies"
+                while True:
+                    with patch_lock:
+                        skip_snapshot = set(omitted_cols)
+                    payload = {k: v for k, v in item["payload"].items() if k not in skip_snapshot}
+                    if not payload:
+                        return
+                    resp = _get_session().patch(
+                        url,
+                        params={"imdb_id": f"eq.{item['imdb_id']}"},
+                        headers=sb.headers,
+                        json=payload,
+                        timeout=20,
+                    )
+                    if resp.ok:
+                        return
+                    unknown_col = _extract_unknown_pgrst204_column(resp.status_code, resp.text)
+                    if unknown_col and unknown_col not in skip_snapshot:
+                        with patch_lock:
+                            omitted_cols.add(unknown_col)
+                        continue
+                    resp.raise_for_status()
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(_patch_one, to_patch[1:]))
+
+    print(
+        f"  -> 配信状況の更新完了: 確認={len(results):,}件 / 変更反映={len(to_patch):,}件",
+        flush=True,
+    )
 
 
 def backfill_movies_country_from_cache(
@@ -1310,15 +1637,14 @@ def should_sync_year_movies(
     mode: str,
     newly_fetched_years: set[int],
     existing_movie_counts_by_year: dict[int, int],
-    min_movies_per_year: int = 26,
+    min_movies_per_year: int | None = None,
 ) -> bool:
     """
-    その年の TOP26 再計算 & TMDB取得 & movies UPSERT を実行すべきかを判定する。
+    その年の選出再計算 & TMDB取得 & movies UPSERT を実行すべきかを判定する。
       - 直近2年（year >= current_year - 1）は常に同期対象（IMDbスコア・投票数変動も反映）。
       - 3年以上前の過去年は:
           * backfill 明示実行時は従来通りすべて同期対象（ただしキャッシュ閾値チェックは呼び出し側で実施）。
-          * weekly 実行時は「今回新規OMDb取得があった年」または「moviesの収録数が26本未満の年」のみ同期し、
-            既に26本揃っていて変更がない過去年の無駄なTMDB再取得をスキップして高速化する。
+          * weekly 実行時は「今回新規OMDb取得があった年」または「moviesの収録数が目標本数(1950-1979年は5本、1980年〜は26本)未満の年」のみ同期。
     """
     if year >= current_year - 1:
         return True
@@ -1326,9 +1652,187 @@ def should_sync_year_movies(
         return True
     if year in newly_fetched_years:
         return True
-    if existing_movie_counts_by_year.get(year, 0) < min_movies_per_year:
+    required_count = min_movies_per_year if min_movies_per_year is not None else target_count_for_year(year)
+    if existing_movie_counts_by_year.get(year, 0) < required_count:
         return True
     return False
+
+
+def is_eligible_favorite_director_candidate(movie: dict[str, Any]) -> bool:
+    """
+    推し監督枠の適格判定:
+      - 日本映画(is_japanese_movie または original_language=='ja'): imdb_rating >= 7.0 かつ imdb_votes >= 1,500
+      - それ以外: imdb_rating >= 7.2 かつ imdb_votes >= 10,000
+    """
+    rating = float(movie.get("imdb_rating") or 0.0)
+    votes = int(movie.get("imdb_votes") or 0)
+    orig_lang = str(movie.get("original_language") or "").strip().lower()
+    if orig_lang == "ja" or str(movie.get("country") or "").strip().lower().startswith("japan"):
+        return rating >= 7.0 and votes >= 1500
+    return rating >= 7.2 and votes >= 10000
+
+
+def select_oscar_and_favorite_director_extras(
+    already_selected_ids: set[str],
+    extra_catalog: dict[str, dict[str, Any]],
+    favorite_director_imdb_ids: dict[str, list[str]],
+    omdb_cache: dict[str, dict[str, Any]],
+    max_per_director: int = 4,
+    existing_favorite_director_rows: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    既存選出（already_selected_ids）から漏れた以下2種類の特別枠を選出する:
+      1) オスカー作品賞枠: OSCAR_BEST_PICTURE_IMDB_IDS のうち imdb_rating >= 7.3
+      2) 推し監督枠: 各推し監督ごとに未収録の代表作（日本映画 7.0/1,500票、洋画 7.2/10,000票）を最大4本まで
+         （既に DB に 推し監督枠 として収録済みの本数も合算して上限 max_per_director を守る）
+    """
+    extras: list[dict[str, Any]] = []
+    chosen_ids: set[str] = set(already_selected_ids)
+
+    existing_fav_counts: dict[str, int] = defaultdict(int)
+    for row in existing_favorite_director_rows or []:
+        if row.get("selection_category") != FAVORITE_DIRECTOR_CATEGORY:
+            continue
+        dir_lower = str(row.get("director") or "").lower()
+        for director_name in favorite_director_imdb_ids.keys():
+            if director_name.lower() in dir_lower:
+                existing_fav_counts[director_name] += 1
+
+    def _enrich_from_cache(raw: dict[str, Any]) -> dict[str, Any]:
+        od = omdb_cache.get(raw["imdb_id"], {})
+        awards_text = od.get("awards_text") or None
+        awards_bonus = parse_awards_bonus(awards_text)
+        metascore = od.get("metascore")
+        rt_score = od.get("rt_score")
+        composite = compute_composite_score(
+            imdb_rating=raw.get("imdb_rating"),
+            metascore=metascore,
+            rt_score=rt_score,
+            awards_bonus=awards_bonus,
+            imdb_votes=raw.get("imdb_votes"),
+        )
+        return {
+            **raw,
+            "metascore": metascore,
+            "rt_score": rt_score,
+            "awards_text": awards_text,
+            "awards_bonus": awards_bonus,
+            "director": od.get("director") or raw.get("director") or None,
+            "country": od.get("country") or raw.get("country") or "",
+            "language": od.get("language") or raw.get("language") or None,
+            "composite_score": composite,
+        }
+
+    # 1. 🏆 オスカー作品賞枠（IMDb >= 7.3）
+    for iid in sorted(OSCAR_BEST_PICTURE_IMDB_IDS.keys()):
+        if iid in chosen_ids:
+            continue
+        raw = extra_catalog.get(iid)
+        if not raw:
+            continue
+        if not is_eligible_oscar_best_picture(raw, min_imdb_rating=OSCAR_MIN_IMDB_RATING):
+            continue
+        enriched = _enrich_from_cache(raw)
+        enriched["selection_slot"] = "genre_pick"
+        enriched["selection_category"] = OSCAR_BEST_PICTURE_CATEGORY
+        extras.append(enriched)
+        chosen_ids.add(iid)
+
+    # 2. ⭐ 推し監督枠（1監督あたり最大 max_per_director 本まで）
+    for director_name, candidate_ids in favorite_director_imdb_ids.items():
+        remaining_slots = max(0, max_per_director - existing_fav_counts.get(director_name, 0))
+        if remaining_slots <= 0:
+            continue
+        pool: list[dict[str, Any]] = []
+        for iid in candidate_ids:
+            if iid in chosen_ids:
+                continue
+            raw = extra_catalog.get(iid)
+            if not raw:
+                continue
+            enriched = _enrich_from_cache(raw)
+            if not enriched.get("director"):
+                enriched["director"] = director_name
+            # OMDbで別監督と判明した場合はスキップ（脚本のみ等による誤爆防止）
+            dir_str = str(enriched.get("director") or "").lower()
+            if dir_str and director_name.lower() not in dir_str:
+                continue
+            if not is_eligible_favorite_director_candidate(enriched):
+                continue
+            pool.append(enriched)
+
+        pool.sort(
+            key=lambda x: (
+                float(x.get("composite_score") or 0.0),
+                float(x.get("imdb_rating") or 0.0),
+                int(x.get("imdb_votes") or 0),
+            ),
+            reverse=True,
+        )
+        for picked in pool[:remaining_slots]:
+            picked["selection_slot"] = "genre_pick"
+            picked["selection_category"] = FAVORITE_DIRECTOR_CATEGORY
+            extras.append(picked)
+            chosen_ids.add(picked["imdb_id"])
+
+    return extras
+
+
+def _build_movie_record(
+    item: dict[str, Any],
+    tmdb_info: dict[str, Any],
+    existing_row: dict[str, Any] | None,
+    now_dt_sync: datetime,
+    now_iso: str,
+) -> dict[str, Any]:
+    new_providers = tmdb_info.get("jp_providers") or {
+        "flatrate": [],
+        "rent": [],
+        "buy": [],
+        "link": None,
+    }
+    newly_provs, newly_at = compute_newly_flatrate_update(
+        prev_providers=existing_row.get("jp_providers") if existing_row else None,
+        new_providers=new_providers,
+        prev_newly_providers=existing_row.get("newly_flatrate_providers") if existing_row else None,
+        prev_newly_at=existing_row.get("newly_flatrate_at") if existing_row else None,
+        now_dt=now_dt_sync,
+        retention_days=14,
+    )
+    record = {
+        "imdb_id": item["imdb_id"],
+        "tmdb_id": tmdb_info.get("tmdb_id"),
+        "release_year": item["release_year"],
+        "year_rank": item["year_rank"],
+        "title_ja": tmdb_info.get("title_ja") or item["title_en"],
+        "title_en": item["title_en"],
+        "original_title": item.get("original_title"),
+        "original_language": tmdb_info.get("original_language") or item.get("original_language") or item.get("language"),
+        "poster_url": tmdb_info.get("poster_url"),
+        "backdrop_url": tmdb_info.get("backdrop_url"),
+        "runtime_minutes": item.get("runtime_minutes"),
+        "genres": item["genres"],
+        "director": item.get("director"),
+        "country": item.get("country") or "",
+        "selection_slot": item["selection_slot"],
+        "selection_category": item["selection_category"],
+        "composite_score": item["composite_score"],
+        "imdb_rating": item["imdb_rating"],
+        "imdb_votes": item["imdb_votes"],
+        "metascore": item.get("metascore"),
+        "rt_score": item.get("rt_score"),
+        "awards_text": item.get("awards_text"),
+        "awards_bonus": item["awards_bonus"],
+        "jp_providers": new_providers,
+        "newly_flatrate_providers": newly_provs,
+        "newly_flatrate_at": newly_at,
+        "overview_ja": tmdb_info.get("overview_ja"),
+        "ai_summary": None,
+        "mood_tags": [],
+        "updated_at": now_iso,
+    }
+    record["mood_tags"] = generate_mood_tags(record)
+    return record
 
 
 def main() -> None:
@@ -1358,8 +1862,8 @@ def main() -> None:
     parser.add_argument("--dry-run", action="store_true")
     args = parser.parse_args()
 
-    # weekly モードでも余剰OMDb枠で 1980年〜現在 まで自動バックフィルできるようデフォルトは 1980
-    start_year = args.start_year if args.start_year is not None else 1980
+    # v8: weekly / backfill ともに余剰OMDb枠で 1950年〜現在 まで自動バックフィルできるようデフォルトは 1950
+    start_year = args.start_year if args.start_year is not None else 1950
 
     omdb_key = os.getenv("OMDB_API_KEY", "")
     tmdb_key = os.getenv("TMDB_API_KEY", "")
@@ -1373,13 +1877,28 @@ def main() -> None:
 
     sb = None if args.dry_run else SupabaseClient(sb_url, sb_key)
 
-    # 1. IMDb一次候補抽出（TMDB日本映画Discover ＋ IMDb TSVマルチバケット）
-    candidates_by_year = download_imdb_candidates(
+    # 0. 推し監督フィルモグラフィ探索（web/taste_profile.json）
+    favorite_directors = load_favorite_directors()
+    print(f"[0/4] 推し監督 ({len(favorite_directors)}名) のTMDBフィルモグラフィを探索中...", flush=True)
+    fav_director_ids_map = fetch_tmdb_favorite_director_imdb_ids(
+        favorite_directors=favorite_directors,
+        tmdb_api_key=tmdb_key,
+        start_year=1950,
+        end_year=args.end_year,
+    )
+    all_fav_dir_imdb_ids = {iid for ids in fav_director_ids_map.values() for iid in ids}
+    print(f"  -> 推し監督候補IMDb ID: {len(all_fav_dir_imdb_ids):,}本", flush=True)
+
+    # 1. IMDb一次候補抽出（TMDB日本映画Discover ＋ IMDb TSVマルチバケット ＋ オスカー・推し監督カタログ）
+    extra_target_ids = all_fav_dir_imdb_ids | set(OSCAR_BEST_PICTURE_IMDB_IDS.keys())
+    candidates_by_year, extra_catalog = download_imdb_candidates(
         start_year=start_year,
         end_year=args.end_year,
         candidates_per_year=60,
         include_animation=args.include_animation,
         tmdb_api_key=tmdb_key,
+        extra_imdb_ids=extra_target_ids,
+        return_extra_catalog=True,
     )
 
     # 2. OMDbキャッシュ & 既存movies状況読み込み
@@ -1392,7 +1911,7 @@ def main() -> None:
             omdb_cache[row["imdb_id"]] = row
         existing_movie_rows = sb.select_all(
             "movies",
-            select="imdb_id,release_year,ai_summary,mood_tags,country,jp_providers,newly_flatrate_providers,newly_flatrate_at",
+            select="imdb_id,release_year,year_rank,director,selection_slot,selection_category,ai_summary,mood_tags,country,jp_providers,newly_flatrate_providers,newly_flatrate_at",
         )
         for row in existing_movie_rows:
             yr = row.get("release_year")
@@ -1434,53 +1953,89 @@ def main() -> None:
         now_dt=now_utc,
         min_movies_per_year=26,
     )
+
+    # 特別枠（オスカー作品賞 & 推し監督候補）で未キャッシュの適格候補も OMDb 取得キュー末尾に追加
+    queued_ids = {c["imdb_id"] for _, c in plan["fetch_queue"]}
+    extra_fetch_queue: list[tuple[int, dict[str, Any]]] = []
+    for iid in sorted(extra_target_ids):
+        if iid in omdb_cache or iid in queued_ids:
+            continue
+        raw = extra_catalog.get(iid)
+        if not raw:
+            continue
+        if iid in OSCAR_BEST_PICTURE_IMDB_IDS:
+            if not is_eligible_oscar_best_picture(raw, min_imdb_rating=OSCAR_MIN_IMDB_RATING):
+                continue
+        elif not is_eligible_favorite_director_candidate(raw):
+            continue
+        extra_fetch_queue.append((int(raw["release_year"]), raw))
+        queued_ids.add(iid)
+
+    full_fetch_queue = plan["fetch_queue"] + extra_fetch_queue
     print(
-        f"  -> 取得計画: 優先1(直近2年・TTL切れ/未取得)={len(plan['priority1_queue'])}件, "
-        f"優先2(過去年自動バックフィル候補)={len(plan['priority2_queue'])}件, "
+        f"  -> 取得計画: 優先1(直近2年)={len(plan['priority1_queue'])}件, "
+        f"優先2(過去年・1950〜クラシック含む)={len(plan['priority2_queue'])}件, "
+        f"特別枠(オスカー/推し監督)={len(extra_fetch_queue)}件, "
         f"OMDb上限={args.max_omdb_calls}件",
         flush=True,
     )
 
-    for year, cand in plan["fetch_queue"]:
+    processed_fetch_count = 0
+    pending_cache_batch: list[dict[str, Any]] = []
+    omdb_session = requests.Session()
+    for year, cand in full_fetch_queue:
         if quota_reached:
             break
         iid = cand["imdb_id"]
         if omdb_calls >= args.max_omdb_calls:
+            remaining_fetch = len(full_fetch_queue) - processed_fetch_count
             print(
-                f"  -> 本日のOMDb上限 ({args.max_omdb_calls}件) に到達。途中キャッシュを保存して次の工程へ進みます。",
+                f"  -> 本日のOMDb上限 ({args.max_omdb_calls}件) に到達。途中キャッシュを保存して次の工程へ進みます（残りキュー={remaining_fetch}件）。",
                 flush=True,
             )
             quota_reached = True
             break
         try:
-            detail = fetch_omdb_detail(iid, omdb_key)
+            detail = fetch_omdb_detail(iid, omdb_key, session=omdb_session)
             omdb_calls += 1
+            processed_fetch_count += 1
             if detail:
                 detail["fetched_at"] = datetime.now(timezone.utc).isoformat()
                 omdb_cache[iid] = detail
                 new_cache_rows.append(detail)
+                pending_cache_batch.append(detail)
                 newly_fetched_years.add(year)
-            time.sleep(0.05)
+            if sb is not None and len(pending_cache_batch) >= 50:
+                sb.upsert("omdb_cache", pending_cache_batch)
+                pending_cache_batch.clear()
+                print(
+                    f"  -> OMDb途中保存: {omdb_calls}/{len(full_fetch_queue)}件完了",
+                    flush=True,
+                )
+            time.sleep(0.03)
         except Exception as exc:
             print(f"  [WARN] OMDb取得エラー ({iid}): {exc}", file=sys.stderr)
             if "無料枠" in str(exc) or "レート制限" in str(exc):
                 quota_reached = True
                 break
 
+    if sb is not None and pending_cache_batch:
+        sb.upsert("omdb_cache", pending_cache_batch)
+        pending_cache_batch.clear()
     if sb is not None and new_cache_rows:
-        sb.upsert("omdb_cache", new_cache_rows)
         print(
             f"  -> OMDb新規・再取得キャッシュ保存: {len(new_cache_rows)}件 (API呼出={omdb_calls}件)",
             flush=True,
         )
 
-    # 3. 年ごとのスコアリング & ハイブリッド26本選出 + TMDB日本語・配信取得
-    print("[3/4] 年別ハイブリッド26本選出 & TMDB日本語・配信情報を取得中...", flush=True)
+    # 3. 年ごとのスコアリング & 選出（1980〜は26本 / 1950-1979は5本）+ オスカー・推し監督特別枠 + TMDB日本語・配信取得
+    print("[3/4] 年別選出 & オスカー・推し監督特別枠選出 & TMDB日本語・配信情報を取得中...", flush=True)
     all_selected_records: list[dict[str, Any]] = []
     processed_years: dict[int, set[str]] = {}
     now_dt_sync = datetime.now(timezone.utc)
     now_iso = now_dt_sync.isoformat()
 
+    tmdb_session = requests.Session()
     for year in plan["ordered_years_for_sync"]:
         year_cands = candidates_by_year[year]
         if not should_sync_year_movies(
@@ -1489,11 +2044,10 @@ def main() -> None:
             mode=args.mode,
             newly_fetched_years=newly_fetched_years,
             existing_movie_counts_by_year=dict(existing_movie_counts_by_year),
-            min_movies_per_year=26,
         ):
             continue
 
-        # OMDbキャッシュが一定数以上揃っていれば選出を実行（30本以上または60%以上で即時同期）
+        # OMDbキャッシュが一定数以上揃っていれば選出を実行（1950-1979年は60%以上、1980〜は30本以上または60%以上）
         cached_count = sum(1 for c in year_cands if c["imdb_id"] in omdb_cache)
         min_required_cached = min(30, math.ceil(len(year_cands) * 0.6)) if year_cands else 0
         if year_cands and cached_count < min_required_cached:
@@ -1515,62 +2069,67 @@ def main() -> None:
             }
             enriched.append(merged)
 
-        top26 = select_yearly_top25(enriched, target_count=26, top_n=12, max_indian_per_year=2)
-        processed_years[year] = {item["imdb_id"] for item in top26}
-        for item in top26:
-            tmdb_info = fetch_tmdb_jp_metadata(item["imdb_id"], tmdb_key)
-            time.sleep(0.04)
-            new_providers = tmdb_info.get("jp_providers") or {
-                "flatrate": [],
-                "rent": [],
-                "buy": [],
-                "link": None,
-            }
+        yearly_picks = select_yearly_movies(enriched, year=year, max_indian_per_year=2)
+        processed_years[year] = {item["imdb_id"] for item in yearly_picks}
+        for item in yearly_picks:
+            tmdb_info = fetch_tmdb_jp_metadata(item["imdb_id"], tmdb_key, session=tmdb_session)
+            time.sleep(0.02)
             prev_row = existing_movies_by_id.get(item["imdb_id"])
-            newly_provs, newly_at = compute_newly_flatrate_update(
-                prev_providers=prev_row.get("jp_providers") if prev_row else None,
-                new_providers=new_providers,
-                prev_newly_providers=prev_row.get("newly_flatrate_providers") if prev_row else None,
-                prev_newly_at=prev_row.get("newly_flatrate_at") if prev_row else None,
-                now_dt=now_dt_sync,
-                retention_days=14,
-            )
-            record = {
-                "imdb_id": item["imdb_id"],
-                "tmdb_id": tmdb_info.get("tmdb_id"),
-                "release_year": item["release_year"],
-                "year_rank": item["year_rank"],
-                "title_ja": tmdb_info.get("title_ja") or item["title_en"],
-                "title_en": item["title_en"],
-                "original_title": item.get("original_title"),
-                "original_language": tmdb_info.get("original_language") or item.get("original_language") or item.get("language"),
-                "poster_url": tmdb_info.get("poster_url"),
-                "backdrop_url": tmdb_info.get("backdrop_url"),
-                "runtime_minutes": item.get("runtime_minutes"),
-                "genres": item["genres"],
-                "director": item.get("director"),
-                "country": item.get("country") or "",
-                "selection_slot": item["selection_slot"],
-                "selection_category": item["selection_category"],
-                "composite_score": item["composite_score"],
-                "imdb_rating": item["imdb_rating"],
-                "imdb_votes": item["imdb_votes"],
-                "metascore": item.get("metascore"),
-                "rt_score": item.get("rt_score"),
-                "awards_text": item.get("awards_text"),
-                "awards_bonus": item["awards_bonus"],
-                "jp_providers": new_providers,
-                "newly_flatrate_providers": newly_provs,
-                "newly_flatrate_at": newly_at,
-                "overview_ja": tmdb_info.get("overview_ja"),
-                "ai_summary": None,
-                "mood_tags": [],
-                "updated_at": now_iso,
-            }
-            record["mood_tags"] = generate_mood_tags(record)
+            record = _build_movie_record(item, tmdb_info, prev_row, now_dt_sync, now_iso)
             all_selected_records.append(record)
 
-        print(f"  - {year}年: {len(top26)}本確定 (OMDbキャッシュ: {cached_count}/{len(year_cands)})", flush=True)
+        print(f"  - {year}年: {len(yearly_picks)}本確定 (OMDbキャッシュ: {cached_count}/{len(year_cands)})", flush=True)
+
+    # 特別枠（オスカー作品賞 + 推し監督枠）: 今回の選出＋既存DBに未収録の作品を追加
+    already_present_ids = set(existing_movies_by_id.keys()) | {r["imdb_id"] for r in all_selected_records}
+    # 今回同期した年の既存の通常枠が差し替えられた場合に備え、同期済みの年に関しては processed_years を優先する
+    for y, pids in processed_years.items():
+        for existing_row in existing_movie_rows:
+            if existing_row.get("release_year") == y and existing_row["imdb_id"] not in pids:
+                # 既存の特別枠（オスカー/推し監督）は保護し、それ以外の旧候補は除外
+                if existing_row.get("selection_category") not in (OSCAR_BEST_PICTURE_CATEGORY, FAVORITE_DIRECTOR_CATEGORY):
+                    already_present_ids.discard(existing_row["imdb_id"])
+
+    extra_items = select_oscar_and_favorite_director_extras(
+        already_selected_ids=already_present_ids,
+        extra_catalog=extra_catalog,
+        favorite_director_imdb_ids=fav_director_ids_map,
+        omdb_cache=omdb_cache,
+        max_per_director=4,
+        existing_favorite_director_rows=existing_movie_rows,
+    )
+    if extra_items:
+        # year_rank は同年の既存最大ランク + 1 から連番を振る
+        max_rank_by_year: dict[int, int] = defaultdict(int)
+        for r in existing_movie_rows:
+            ry = r.get("release_year")
+            rk = r.get("year_rank")
+            if isinstance(ry, int) and isinstance(rk, int) and rk > max_rank_by_year[ry]:
+                max_rank_by_year[ry] = rk
+        for r in all_selected_records:
+            ry = r.get("release_year")
+            rk = r.get("year_rank")
+            if isinstance(ry, int) and isinstance(rk, int) and rk > max_rank_by_year[ry]:
+                max_rank_by_year[ry] = rk
+
+        for item in extra_items:
+            ry = int(item["release_year"])
+            max_rank_by_year[ry] += 1
+            item["year_rank"] = max_rank_by_year[ry]
+            tmdb_info = fetch_tmdb_jp_metadata(item["imdb_id"], tmdb_key, session=tmdb_session)
+            time.sleep(0.02)
+            prev_row = existing_movies_by_id.get(item["imdb_id"])
+            record = _build_movie_record(item, tmdb_info, prev_row, now_dt_sync, now_iso)
+            all_selected_records.append(record)
+            if ry in processed_years:
+                processed_years[ry].add(item["imdb_id"])
+
+        oscar_added = sum(1 for x in extra_items if x["selection_category"] == OSCAR_BEST_PICTURE_CATEGORY)
+        fav_added = sum(1 for x in extra_items if x["selection_category"] == FAVORITE_DIRECTOR_CATEGORY)
+        print(
+            f"  -> 特別枠追加確定: オスカー作品賞枠={oscar_added}本 / 推し監督枠={fav_added}本",
+            flush=True,
+        )
 
     if args.dry_run:
         print(json.dumps(all_selected_records[:10], ensure_ascii=False, indent=2))
@@ -1581,12 +2140,19 @@ def main() -> None:
     watch_status_rows = sb.select_all("user_watch_status", select="imdb_id")
     protected_watch_ids = {row["imdb_id"] for row in watch_status_rows if row.get("imdb_id")}
 
-    # 再選出された年のうち、新しいTOP25から外れ、かつ user_watch_status で保護されていない古いレコードを掃除
+    # 再選出された年のうち、新しい選出から外れ、かつ user_watch_status / 特別枠 で保護されていない古いレコードを掃除
     stale_ids: list[str] = []
     for row in existing_movie_rows:
         y = row.get("release_year")
         iid = row.get("imdb_id")
-        if y in processed_years and iid and iid not in processed_years[y] and iid not in protected_watch_ids:
+        cat = row.get("selection_category")
+        if (
+            y in processed_years
+            and iid
+            and iid not in processed_years[y]
+            and iid not in protected_watch_ids
+            and cat not in (OSCAR_BEST_PICTURE_CATEGORY, FAVORITE_DIRECTOR_CATEGORY)
+        ):
             stale_ids.append(iid)
 
     upsert_rows = preserve_ai_enrichment(all_selected_records, existing_movie_rows)

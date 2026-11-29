@@ -119,10 +119,67 @@ test("normalizeSearchText normalizes NFKC, case, middle dots, hyphens, and space
   assert.ok(targetTitle.includes(logic.normalizeSearchText("ブルース･ブラザーズ")));
   assert.ok(targetTitle.includes(logic.normalizeSearchText("ブルースブラザーズ")));
   assert.ok(targetTitle.includes(logic.normalizeSearchText("ﾌﾞﾙｰｽ･ﾌﾞﾗｻﾞｰｽﾞ")));
+
+  // DB実データ「ブルース・ブラザーズ」（全角中黒）を全角中黒・半角中黒・中黒なしのいずれで検索しても確実にヒット
+  const dbTitleNormalized = logic.normalizeSearchText("ブルース・ブラザーズ");
+  assert.ok(dbTitleNormalized.includes(logic.normalizeSearchText("ブルース・ブラザーズ")));
+  assert.ok(dbTitleNormalized.includes(logic.normalizeSearchText("ブルース･ブラザーズ")));
+  assert.ok(dbTitleNormalized.includes(logic.normalizeSearchText("ブルースブラザーズ")));
+
   assert.equal(
     logic.normalizeSearchText("スパイダーマン：アクロス・ザ・スパイダーバース"),
     logic.normalizeSearchText("スパイダーマン:アクロス･ザ･スパイダーバース")
   );
   assert.equal(logic.normalizeSearchText("Se7en / ｾﾌﾞﾝ"), "se7enセブン");
   assert.equal(logic.normalizeSearchText(null), "");
+});
+
+test("computeMatchScore applies avoid_directors penalty to Damien Chazelle and jp_anime_bonus to Japanese animation", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const profile = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "web", "taste_profile.json"), "utf8")
+  );
+
+  // 1. Damien Chazelle 減点検証
+  const laLaLand = {
+    imdb_id: "tt3783958",
+    release_year: 2016,
+    genres: ["Comedy", "Drama", "Music"],
+    director: "Damien Chazelle",
+    original_language: "en",
+    imdb_rating: 8.0,
+    metascore: 94,
+    rt_score: 91,
+    awards_bonus: 10,
+  };
+  const sameFilmWithoutPenalty = {
+    ...laLaLand,
+    director: "Other Director",
+  };
+  const chazelleScore = logic.computeMatchScore(laLaLand, profile, null);
+  const neutralScore = logic.computeMatchScore(sameFilmWithoutPenalty, profile, null);
+  assert.ok(chazelleScore < neutralScore, `expected ${chazelleScore} < ${neutralScore}`);
+  assert.equal(neutralScore - chazelleScore >= 6, true);
+
+  // 2. 日本アニメ別加点 (jp_anime_bonus) 検証: 同じAnimationでも ja は en より加点される
+  const jpAnime = {
+    imdb_id: "tt_jp_anime",
+    release_year: 2016,
+    genres: ["Animation", "Drama"],
+    director: "Other Director",
+    original_language: "ja",
+    imdb_rating: 8.0,
+    metascore: 80,
+    rt_score: 85,
+    awards_bonus: 0,
+  };
+  const westernAnime = {
+    ...jpAnime,
+    imdb_id: "tt_en_anime",
+    original_language: "en",
+  };
+  const jpScore = logic.computeMatchScore(jpAnime, profile, null);
+  const enScore = logic.computeMatchScore(westernAnime, profile, null);
+  assert.ok(jpScore > enScore, `expected JP anime ${jpScore} > EN anime ${enScore}`);
 });

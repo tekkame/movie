@@ -9,17 +9,23 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "pipeline"))
 
 from scoring import (
+    CLASSIC_NON_EN_CATEGORY,
+    OSCAR_BEST_PICTURE_IMDB_IDS,
     compute_composite_score,
     compute_cult_score,
     compute_jp_live_score,
     compute_jp_score,
     is_animation_movie,
+    is_eligible_oscar_best_picture,
     is_indian_movie,
     is_japanese_movie,
     parse_awards_bonus,
+    select_yearly_classic_top5,
+    select_yearly_movies,
     select_yearly_top20,
     select_yearly_top25,
     select_yearly_top26,
+    target_count_for_year,
 )
 
 
@@ -472,6 +478,96 @@ class TestScoringAndSelection(unittest.TestCase):
         self.assertEqual({m["imdb_id"] for m in jp_live}, {"tt0117797", "tt_jp_1500_gem"})
         self.assertEqual({m["imdb_id"] for m in jp_anime}, {"tt_jp_anime_1996"})
         self.assertGreater(compute_jp_live_score(7.4, 2800), compute_jp_live_score(6.4, 45000))
+
+    def test_select_yearly_classic_top5_and_target_count_by_era(self) -> None:
+        self.assertEqual(target_count_for_year(1954), 5)
+        self.assertEqual(target_count_for_year(1979), 5)
+        self.assertEqual(target_count_for_year(1980), 26)
+        self.assertEqual(target_count_for_year(2025), 26)
+
+        candidates = [
+            {
+                "imdb_id": f"tt_us_{i}",
+                "release_year": 1954,
+                "title_en": f"US Classic {i}",
+                "genres": ["Drama"],
+                "original_language": "en",
+                "country": "United States",
+                "imdb_rating": 8.4 - i * 0.1,
+                "imdb_votes": 100000,
+                "metascore": 92 - i * 2,
+                "rt_score": 96 - i * 2,
+                "awards_text": "Won 2 Oscars.",
+            }
+            for i in range(5)
+        ]
+        candidates.append(
+            {
+                "imdb_id": "tt_cult_1954",
+                "release_year": 1954,
+                "title_en": "Cult 1954",
+                "genres": ["Sci-Fi", "Horror"],
+                "original_language": "en",
+                "country": "United States",
+                "imdb_rating": 7.7,
+                "imdb_votes": 220000,
+                "metascore": 65,
+                "rt_score": 80,
+                "awards_text": "",
+            }
+        )
+        candidates.append(
+            {
+                "imdb_id": "tt0047478",
+                "release_year": 1954,
+                "title_en": "Seven Samurai",
+                "genres": ["Action", "Drama"],
+                "original_language": "ja",
+                "country": "Japan",
+                "imdb_rating": 8.6,
+                "imdb_votes": 380000,
+                "metascore": 98,
+                "rt_score": 100,
+                "awards_text": "Nominated for 2 Oscars.",
+            }
+        )
+        candidates.append(
+            {
+                "imdb_id": "tt0047034",
+                "release_year": 1954,
+                "title_en": "Godzilla",
+                "genres": ["Horror", "Sci-Fi"],
+                "original_language": "ja",
+                "country": "Japan",
+                "imdb_rating": 7.6,
+                "imdb_votes": 50000,
+                "metascore": 78,
+                "rt_score": 93,
+                "awards_text": "",
+            }
+        )
+
+        selected = select_yearly_movies(candidates, year=1954)
+        self.assertEqual(len(selected), 5)
+        self.assertEqual([m["year_rank"] for m in selected], [1, 2, 3, 4, 5])
+        top3 = [m for m in selected if m["selection_slot"] == "top12"]
+        cult = [m for m in selected if m["selection_category"] == "観客カルト枠"]
+        non_en = [m for m in selected if m["selection_category"] == CLASSIC_NON_EN_CATEGORY]
+        self.assertEqual(len(top3), 3)
+        self.assertEqual(len(cult), 1)
+        self.assertEqual(len(non_en), 1)
+        self.assertEqual(non_en[0]["imdb_id"], "tt0047034")
+        self.assertIn("tt0047478", {m["imdb_id"] for m in selected})
+
+    def test_oscar_best_picture_list_and_rating_cutoff(self) -> None:
+        self.assertIn("tt6751668", OSCAR_BEST_PICTURE_IMDB_IDS)  # Parasite
+        self.assertIn("tt0375679", OSCAR_BEST_PICTURE_IMDB_IDS)  # Crash
+        self.assertIn("tt30144839", OSCAR_BEST_PICTURE_IMDB_IDS)  # One Battle After Another
+        self.assertTrue(is_eligible_oscar_best_picture({"imdb_id": "tt0116209", "imdb_rating": 7.4}))
+        self.assertTrue(is_eligible_oscar_best_picture({"imdb_id": "tt0089755", "imdb_rating": 7.3}))
+        # Shakespeare in Love (7.1) / Driving Miss Daisy (7.2) など 7.3未満は自動除外
+        self.assertFalse(is_eligible_oscar_best_picture({"imdb_id": "tt0138097", "imdb_rating": 7.1}))
+        self.assertFalse(is_eligible_oscar_best_picture({"imdb_id": "tt_not_oscar", "imdb_rating": 9.0}))
 
 
 if __name__ == "__main__":

@@ -26,6 +26,62 @@ JP_ANIME_PICK_QUOTA = 1
 JAPAN_PICK_CATEGORY = JP_LIVE_PICK_CATEGORY
 JAPAN_PICK_QUOTA = JP_LIVE_PICK_QUOTA + JP_ANIME_PICK_QUOTA
 
+CLASSIC_NON_EN_CATEGORY = "邦画・非英語圏クラシック枠"
+OSCAR_BEST_PICTURE_CATEGORY = "オスカー作品賞枠"
+FAVORITE_DIRECTOR_CATEGORY = "推し監督枠"
+OSCAR_MIN_IMDB_RATING = 7.3
+
+# 1980〜2026年（第52回〜第98回）アカデミー賞「作品賞」受賞作 IMDb ID 一覧
+OSCAR_BEST_PICTURE_IMDB_IDS: dict[str, str] = {
+    "tt0079417": "Kramer vs. Kramer (1979 / 52nd)",
+    "tt0081283": "Ordinary People (1980 / 53rd)",
+    "tt0082158": "Chariots of Fire (1981 / 54th)",
+    "tt0083987": "Gandhi (1982 / 55th)",
+    "tt0086425": "Terms of Endearment (1983 / 56th)",
+    "tt0086879": "Amadeus (1984 / 57th)",
+    "tt0089755": "Out of Africa (1985 / 58th)",
+    "tt0091763": "Platoon (1986 / 59th)",
+    "tt0093389": "The Last Emperor (1987 / 60th)",
+    "tt0095953": "Rain Man (1988 / 61st)",
+    "tt0097239": "Driving Miss Daisy (1989 / 62nd)",
+    "tt0099348": "Dances with Wolves (1990 / 63rd)",
+    "tt0102926": "The Silence of the Lambs (1991 / 64th)",
+    "tt0105695": "Unforgiven (1992 / 65th)",
+    "tt0108052": "Schindler's List (1993 / 66th)",
+    "tt0109830": "Forrest Gump (1994 / 67th)",
+    "tt0112573": "Braveheart (1995 / 68th)",
+    "tt0116209": "The English Patient (1996 / 69th)",
+    "tt0120338": "Titanic (1997 / 70th)",
+    "tt0138097": "Shakespeare in Love (1998 / 71st)",
+    "tt0169547": "American Beauty (1999 / 72nd)",
+    "tt0172495": "Gladiator (2000 / 73rd)",
+    "tt0268978": "A Beautiful Mind (2001 / 74th)",
+    "tt0299658": "Chicago (2002 / 75th)",
+    "tt0167260": "The Lord of the Rings: The Return of the King (2003 / 76th)",
+    "tt0405159": "Million Dollar Baby (2004 / 77th)",
+    "tt0375679": "Crash (2005 / 78th)",
+    "tt0407887": "The Departed (2006 / 79th)",
+    "tt0477348": "No Country for Old Men (2007 / 80th)",
+    "tt1010048": "Slumdog Millionaire (2008 / 81st)",
+    "tt0887912": "The Hurt Locker (2008-2009 / 82nd)",
+    "tt1504320": "The King's Speech (2010 / 83rd)",
+    "tt1655442": "The Artist (2011 / 84th)",
+    "tt1024648": "Argo (2012 / 85th)",
+    "tt2024544": "12 Years a Slave (2013 / 86th)",
+    "tt2562232": "Birdman (2014 / 87th)",
+    "tt1895587": "Spotlight (2015 / 88th)",
+    "tt4975722": "Moonlight (2016 / 89th)",
+    "tt5580390": "The Shape of Water (2017 / 90th)",
+    "tt6966692": "Green Book (2018 / 91st)",
+    "tt6751668": "Parasite (2019 / 92nd)",
+    "tt9770150": "Nomadland (2020 / 93rd)",
+    "tt10366460": "CODA (2021 / 94th)",
+    "tt6710474": "Everything Everywhere All at Once (2022 / 95th)",
+    "tt15398776": "Oppenheimer (2023 / 96th)",
+    "tt28607951": "Anora (2024 / 97th)",
+    "tt30144839": "One Battle After Another (2025 / 98th)",
+}
+
 HORROR_THRILLER_GENRES = {"Horror", "Thriller"}
 SCIFI_ACTION_GENRES = {"Sci-Fi", "Action", "Adventure", "Fantasy"}
 CRIME_MYSTERY_COMEDY_GENRES = {"Crime", "Mystery", "Comedy"}
@@ -450,6 +506,189 @@ def select_yearly_top25(
         entry["year_rank"] = idx
 
     return selected
+
+
+def target_count_for_year(year: int) -> int:
+    """年代別の標準収録目標本数を返す（1950〜1979年は5本、1980年〜現在は26本）。"""
+    return 5 if 1950 <= int(year) <= 1979 else 26
+
+
+def select_yearly_classic_top5(
+    candidates: list[dict[str, Any]],
+    target_count: int = 5,
+    top_n: int = 3,
+    cult_quota: int = 1,
+    non_en_quota: int = 1,
+    max_indian_per_year: int = 1,
+) -> list[dict[str, Any]]:
+    """
+    1950〜1979年「映画史殿堂クラシック」向けの年別5本選出ロジック:
+      - 総合TOP3 (`selection_slot = 'top12'`, `selection_category = '総合TOP12'`)
+      - 🔥 観客カルト枠 1本 (`selection_slot = 'genre_pick'`, `selection_category = '観客カルト枠'`)
+      - 🇯🇵 邦画・非英語圏クラシック枠 1本 (`selection_slot = 'genre_pick'`, `selection_category = '邦画・非英語圏クラシック枠'`)
+    """
+    scored: list[dict[str, Any]] = []
+    for item in candidates:
+        m = dict(item)
+        if "awards_bonus" not in m or m["awards_bonus"] is None:
+            m["awards_bonus"] = parse_awards_bonus(m.get("awards_text"))
+        if "composite_score" not in m or m["composite_score"] is None:
+            m["composite_score"] = compute_composite_score(
+                imdb_rating=m.get("imdb_rating"),
+                metascore=m.get("metascore"),
+                rt_score=m.get("rt_score"),
+                awards_bonus=m["awards_bonus"],
+                imdb_votes=m.get("imdb_votes"),
+            )
+        scored.append(m)
+
+    scored.sort(
+        key=lambda x: (float(x["composite_score"]), int(x.get("imdb_votes") or 0)),
+        reverse=True,
+    )
+
+    selected: list[dict[str, Any]] = []
+    selected_ids: set[str] = set()
+    indian_count = 0
+
+    def _can_pick(movie: dict[str, Any], allow_over_indian_cap: bool = False) -> bool:
+        if movie["imdb_id"] in selected_ids:
+            return False
+        if not allow_over_indian_cap and is_indian_movie(movie) and indian_count >= max_indian_per_year:
+            return False
+        return True
+
+    def _add_selected(movie: dict[str, Any], slot: str, category: str) -> None:
+        nonlocal indian_count
+        entry = dict(movie)
+        entry["selection_slot"] = slot
+        entry["selection_category"] = category
+        selected.append(entry)
+        selected_ids.add(entry["imdb_id"])
+        if is_indian_movie(entry):
+            indian_count += 1
+
+    # 0. manual_picks.txt 指定作品を優先確保
+    for movie in scored:
+        if movie.get("is_manual_pick") is True:
+            if len(selected) >= target_count:
+                break
+            if movie["imdb_id"] not in selected_ids:
+                _add_selected(movie, "genre_pick", "注目・代表ピックアップ")
+
+    # 1. 総合TOP3
+    top_count = sum(1 for m in selected if m.get("selection_slot") == "top12")
+    for movie in scored:
+        if len(selected) >= target_count or top_count >= top_n:
+            break
+        if not _can_pick(movie):
+            continue
+        _add_selected(movie, "top12", "総合TOP12")
+        top_count += 1
+
+    # 2. 🔥 観客カルト枠 1本（投票数とIMDb評価重視）
+    if cult_quota > 0 and len(selected) < target_count:
+        cult_pool = [
+            m
+            for m in scored
+            if m["imdb_id"] not in selected_ids
+            and int(m.get("imdb_votes") or 0) >= 15000
+            and float(m.get("imdb_rating") or 0.0) >= 7.0
+        ]
+        cult_pool.sort(
+            key=lambda x: (
+                compute_cult_score(x.get("imdb_rating"), x.get("imdb_votes")),
+                int(x.get("imdb_votes") or 0),
+                float(x.get("imdb_rating") or 0.0),
+            ),
+            reverse=True,
+        )
+        picked_cult = 0
+        for movie in cult_pool:
+            if len(selected) >= target_count or picked_cult >= cult_quota:
+                break
+            if not _can_pick(movie):
+                continue
+            _add_selected(movie, "genre_pick", CULT_PICK_CATEGORY)
+            picked_cult += 1
+
+    # 3. 🇯🇵 邦画・非英語圏クラシック枠 1本（日本映画を僅かに優遇しつつ非英語圏の名作を選出）
+    if non_en_quota > 0 and len(selected) < target_count:
+        non_en_pool = [
+            m
+            for m in scored
+            if m["imdb_id"] not in selected_ids
+            and (is_japanese_movie(m) or _is_non_english(m))
+        ]
+        non_en_pool.sort(
+            key=lambda x: (
+                float(x["composite_score"]) + (3.0 if is_japanese_movie(x) else 0.0),
+                compute_jp_live_score(x.get("imdb_rating"), x.get("imdb_votes")),
+                int(x.get("imdb_votes") or 0),
+            ),
+            reverse=True,
+        )
+        picked_non_en = 0
+        for movie in non_en_pool:
+            if len(selected) >= target_count or picked_non_en >= non_en_quota:
+                break
+            if not _can_pick(movie):
+                continue
+            _add_selected(movie, "genre_pick", CLASSIC_NON_EN_CATEGORY)
+            picked_non_en += 1
+
+    # 4. 残り枠があれば総合スコア次点から補充
+    for movie in scored:
+        if len(selected) >= target_count:
+            break
+        if not _can_pick(movie):
+            continue
+        _add_selected(movie, "genre_pick", "総合次点枠")
+
+    if len(selected) < target_count:
+        for movie in scored:
+            if len(selected) >= target_count:
+                break
+            if not _can_pick(movie, allow_over_indian_cap=True):
+                continue
+            _add_selected(movie, "genre_pick", "総合次点枠")
+
+    selected.sort(
+        key=lambda x: (
+            0 if x["selection_slot"] == "top12" else 1,
+            -float(x["composite_score"]),
+            -int(x.get("imdb_votes") or 0),
+        )
+    )
+    for idx, entry in enumerate(selected, start=1):
+        entry["year_rank"] = idx
+
+    return selected
+
+
+def select_yearly_movies(
+    candidates: list[dict[str, Any]],
+    year: int,
+    max_indian_per_year: int = 2,
+) -> list[dict[str, Any]]:
+    """年代に応じて 1950〜1979年は5本枠、1980年〜現在は26本枠で自動選出する。"""
+    if 1950 <= int(year) <= 1979:
+        return select_yearly_classic_top5(candidates, target_count=5, max_indian_per_year=1)
+    return select_yearly_top25(candidates, target_count=26, top_n=12, max_indian_per_year=max_indian_per_year)
+
+
+def is_eligible_oscar_best_picture(
+    movie: dict[str, Any],
+    min_imdb_rating: float = OSCAR_MIN_IMDB_RATING,
+) -> bool:
+    """アカデミー賞作品賞受賞作のうち IMDb >= 7.3 を満たすもののみ収録対象にする。"""
+    iid = str(movie.get("imdb_id") or "").strip()
+    if iid not in OSCAR_BEST_PICTURE_IMDB_IDS:
+        return False
+    rating = movie.get("imdb_rating")
+    if rating is None:
+        return False
+    return float(rating) >= min_imdb_rating
 
 
 def select_yearly_top26(
