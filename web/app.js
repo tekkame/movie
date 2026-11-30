@@ -429,14 +429,60 @@ function escapeAttr(str) {
   return escapeHtml(str).replaceAll("'", "&#39;");
 }
 
+function getDisplayTitle(movie) {
+  if (typeof V7.getDisplayTitle === "function") {
+    return V7.getDisplayTitle(movie);
+  }
+  if (!movie) return "No Title";
+  const ja = String(movie.title_ja || "").trim();
+  const en = String(movie.title_en || "").trim();
+  const orig = String(movie.original_title || "").trim();
+  const fallback = en || orig || ja || "No Title";
+  if (!ja) return fallback;
+  const hasJapanese = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uFF66-\uFF9F々〆〇]/.test(ja);
+  const hasAsciiAlnum = /[A-Za-z0-9]/.test(ja);
+  if (!hasJapanese && !hasAsciiAlnum) return fallback;
+  return ja;
+}
+
+function normalizeProviderName(name) {
+  if (typeof V7.normalizeProviderName === "function") {
+    return V7.normalizeProviderName(name);
+  }
+  return String(name ?? "")
+    .trim()
+    .replace(/\s+/g, " ")
+    .replace(/\s+(?:Standard\s+with\s+Ads|with\s+Ads)$/i, "")
+    .replace(/\s*\((?:Standard\s+with\s+Ads|with\s+Ads)\)$/i, "")
+    .trim();
+}
+
+function normalizeProviderList(providers) {
+  if (typeof V7.normalizeProviderList === "function") {
+    return V7.normalizeProviderList(providers);
+  }
+  const out = [];
+  const seen = new Set();
+  for (const raw of Array.isArray(providers) ? providers : []) {
+    const norm = normalizeProviderName(raw);
+    if (!norm) continue;
+    const key = norm.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(norm);
+  }
+  return out;
+}
+
 function buildCinemaFallbackHtml(movie, variant = "card") {
-  const titleJa = movie?.title_ja || movie?.title_en || "No Title";
+  const displayTitle = getDisplayTitle(movie);
   const titleEn = movie?.title_en || "";
   const yearText = movie?.release_year ? `${movie.release_year}年` : "";
+  const initials = displayTitle.replace(/\s+/g, "").slice(0, 4) || "🎬";
   if (variant === "thumb") {
-    return `<div class="list-thumb-fallback cinema-thumb-fallback" title="${escapeHtml(titleJa)} (${escapeHtml(yearText)})"><span class="thumb-fb-icon" aria-hidden="true">🎬</span><span class="thumb-fb-title">${escapeHtml(titleJa.slice(0, 6))}</span></div>`;
+    return `<div class="list-thumb-fallback cinema-thumb-fallback" title="${escapeHtml(displayTitle)} (${escapeHtml(yearText)})"><span class="thumb-fb-icon" aria-hidden="true">🎬</span><span class="thumb-fb-title">${escapeHtml(initials)}</span></div>`;
   }
-  const subText = [yearText, titleEn].filter(Boolean).join(" · ");
+  const subText = [yearText, titleEn && titleEn !== displayTitle ? titleEn : ""].filter(Boolean).join(" · ");
   const extraClass =
     variant === "battle"
       ? "battle-poster-fallback cinema-fallback"
@@ -445,11 +491,12 @@ function buildCinemaFallbackHtml(movie, variant = "card") {
         : variant === "gacha"
           ? "poster-fallback cinema-fallback gacha-poster-fallback-inner"
           : "poster-fallback cinema-fallback";
-  return `<div class="${extraClass}"><span class="fallback-cinema-icon" aria-hidden="true">🎬</span><strong>${escapeHtml(titleJa)}</strong>${subText ? `<span>${escapeHtml(subText)}</span>` : ""}</div>`;
+  return `<div class="${extraClass}"><span class="fallback-cinema-icon" aria-hidden="true">🎬</span><strong>${escapeHtml(displayTitle)}</strong>${subText ? `<span>${escapeHtml(subText)}</span>` : ""}</div>`;
 }
 
 function renderPosterImageOrFallback(movie, { variant = "card", imgClass = "", extraWrapperClass = "", loading = null } = {}) {
   const url = movie?.poster_url ? String(movie.poster_url).trim() : "";
+  const displayTitle = getDisplayTitle(movie);
   const fallbackHtml = buildCinemaFallbackHtml(movie, variant);
   if (!url) {
     if (variant === "modal") {
@@ -463,17 +510,17 @@ function renderPosterImageOrFallback(movie, { variant = "card", imgClass = "", e
   const clsAttr = imgClass ? ` class="${escapeHtml(imgClass)}"` : "";
   const resolvedLoading = loading != null
     ? loading
-    : variant === "card" || variant === "thumb" || variant === "similar"
+    : variant === "card"
       ? "lazy"
       : "eager";
   const loadingAttr = resolvedLoading === "lazy" ? ` loading="lazy"` : ` loading="eager" decoding="async"`;
   if (variant === "modal") {
-    return `<div class="modal-poster-box ${escapeHtml(extraWrapperClass)}"><img${clsAttr} src="${escapeHtml(url)}" alt="${escapeHtml(movie?.title_ja || "")}" data-poster-fallback="true" />${fallbackHtml.replace('class="', 'class="is-hidden-fallback ')}</div>`;
+    return `<div class="modal-poster-box ${escapeHtml(extraWrapperClass)}"><img${clsAttr} src="${escapeHtml(url)}" alt="${escapeHtml(displayTitle)}"${loadingAttr} data-poster-fallback="true" />${fallbackHtml.replace('class="', 'class="is-hidden-fallback ')}</div>`;
   }
   if (variant === "gacha") {
-    return `<div class="gacha-poster-box"><img${clsAttr} src="${escapeHtml(url)}" alt="${escapeHtml(movie?.title_ja || "")}" data-poster-fallback="true" />${fallbackHtml.replace('class="', 'class="is-hidden-fallback ')}</div>`;
+    return `<div class="gacha-poster-box"><img${clsAttr} src="${escapeHtml(url)}" alt="${escapeHtml(displayTitle)}"${loadingAttr} data-poster-fallback="true" />${fallbackHtml.replace('class="', 'class="is-hidden-fallback ')}</div>`;
   }
-  return `<img${clsAttr} src="${escapeHtml(url)}" alt="${escapeHtml(movie?.title_ja || "")}"${loadingAttr} data-poster-fallback="true" />${fallbackHtml.replace('class="', 'class="is-hidden-fallback ')}`;
+  return `<img${clsAttr} src="${escapeHtml(url)}" alt="${escapeHtml(displayTitle)}"${loadingAttr} data-poster-fallback="true" />${fallbackHtml.replace('class="', 'class="is-hidden-fallback ')}`;
 }
 
 function attachPosterErrorHandlers(root = document) {
@@ -493,7 +540,10 @@ function attachPosterErrorHandlers(root = document) {
       }
     };
     img.addEventListener("error", triggerFallback, { once: true });
-    if (img.complete && img.naturalWidth === 0 && img.loading !== "lazy" && img.currentSrc) {
+    img.addEventListener("load", () => {
+      if (img.naturalWidth === 0) triggerFallback();
+    }, { once: true });
+    if (img.complete && img.naturalWidth === 0 && (img.loading !== "lazy" || img.currentSrc)) {
       triggerFallback();
     }
   });
@@ -941,7 +991,7 @@ function getEligibleNewlyFlatrateItems() {
   const userSignals = buildUserPreferenceSignals();
   const items = [];
   for (const m of state.movies) {
-    const newProvs = Array.isArray(m.newly_flatrate_providers) ? m.newly_flatrate_providers.filter(Boolean) : [];
+    const newProvs = normalizeProviderList(m.newly_flatrate_providers);
     if (newProvs.length === 0 || !isWithinDays(m.newly_flatrate_at, 14)) continue;
     const w = state.watchMap[m.imdb_id];
     const status = w?.status || "unwatched";
@@ -981,7 +1031,7 @@ function renderNewlyFlatrateBanner() {
   banner.classList.remove("hidden");
   banner.innerHTML = `
     <div class="newly-banner-text">
-      <span class="newly-banner-msg">🆕 新着見放題: 『${escapeHtml(first.movie.title_ja)}』(${escapeHtml(provLabel)})${escapeHtml(restText)}</span>
+      <span class="newly-banner-msg">🆕 新着見放題: 『${escapeHtml(getDisplayTitle(first.movie))}』(${escapeHtml(provLabel)})${escapeHtml(restText)}</span>
     </div>
     <div class="newly-banner-actions">
       <button type="button" class="btn btn-secondary newly-banner-view-btn ${activeFilterClass}" data-newly-action="filter">${state.newlyFlatrateFilterActive ? "一覧に戻す" : "見る"}</button>
@@ -1448,8 +1498,7 @@ function updateMySubscriptionsUI() {
   }
   const opt = document.querySelector('#filter-provider option[value="__my_subs__"]');
   if (opt) {
-    opt.textContent =
-      count > 0 ? `📺 マイサブスク（登録済み${count}件）` : "📺 マイサブスク（登録済みすべて）";
+    opt.textContent = count > 0 ? `📺 マイサブスク (${count})` : "📺 マイサブスク";
   }
 }
 
@@ -1561,7 +1610,13 @@ function updateActiveFiltersBadge() {
   if (document.getElementById("filter-flatrate-only")?.checked) count += 1;
   if (document.getElementById("filter-exclude-india")?.checked) count += 1;
   if (document.getElementById("filter-sort")?.value !== "year_desc") count += 1;
-  if (Array.isArray(state.presetGenres) && state.presetGenres.length > 0) count += 1;
+  if (
+    document.getElementById("filter-genre")?.value === "all" &&
+    Array.isArray(state.presetGenres) &&
+    state.presetGenres.length > 0
+  ) {
+    count += 1;
+  }
   if (state.newlyFlatrateFilterActive) count += 1;
   if (state.activeDirector) count += 1;
   if (state.activeMoodTag) count += 1;
@@ -1701,7 +1756,8 @@ function renderTasteAnalyticsDashboard() {
     unwatchedScored.length > 0
       ? unwatchedScored
           .map(({ movie: m, match, reason }, idx) => {
-            const flatrate = (m.jp_providers?.flatrate || []).slice(0, 1);
+            const flatrate = normalizeProviderList(m.jp_providers?.flatrate).slice(0, 1);
+            const displayTitle = getDisplayTitle(m);
             return `
               <button type="button" class="tg-rec-item" data-open-movie="${escapeHtml(m.imdb_id)}">
                 <div class="tg-rec-rank">#${idx + 1}</div>
@@ -1710,7 +1766,7 @@ function renderTasteAnalyticsDashboard() {
                 </div>
                 <div class="tg-rec-main">
                   <div class="tg-rec-title-row">
-                    <span class="tg-rec-title">${escapeHtml(m.title_ja)}</span>
+                    <span class="tg-rec-title">${escapeHtml(displayTitle)}</span>
                     <span class="tg-rec-year">(${m.release_year})</span>
                   </div>
                   <div class="tg-rec-reason">${escapeHtml(reason)}</div>
@@ -2184,6 +2240,7 @@ function populateGenreFilter() {
   const merged = [...new Set([...preferredOrder, ...[...presentGenres].sort()])];
   select.innerHTML =
     `<option value="all">すべてのジャンル</option>` +
+    `<option value="Horror|Thriller">Horror / Thriller（ホラー・スリラー）</option>` +
     merged.map((g) => `<option value="${escapeHtml(g)}">${escapeHtml(g)}</option>`).join("");
 }
 
@@ -2225,7 +2282,9 @@ function clearActivePreset() {
 
 function updatePresetUI() {
   document.querySelectorAll(".preset-btn[data-preset]").forEach((btn) => {
-    btn.classList.toggle("active", btn.dataset.preset === state.activePreset);
+    const isActive = btn.dataset.preset === state.activePreset;
+    btn.classList.toggle("active", isActive);
+    btn.setAttribute("aria-pressed", String(isActive));
   });
 }
 
@@ -2258,6 +2317,7 @@ function applyPreset(presetName) {
     document.getElementById("filter-sort").value = "score_desc";
   } else if (presetName === "horror_thriller") {
     document.getElementById("filter-watch").value = "unwatched";
+    document.getElementById("filter-genre").value = "Horror|Thriller";
     state.presetGenres = ["Horror", "Thriller"];
   }
 
@@ -2424,7 +2484,14 @@ function getFilteredMovies() {
     if (countryFilter && !matchesCountryFilter(m, countryFilter)) return false;
 
     const genres = m.genres || [];
-    if (genre !== "all" && !genres.includes(genre)) return false;
+    if (genre !== "all") {
+      if (genre.includes("|")) {
+        const multi = genre.split("|").map((s) => s.trim()).filter(Boolean);
+        if (!multi.some((g) => genres.includes(g))) return false;
+      } else if (!genres.includes(genre)) {
+        return false;
+      }
+    }
     if (Array.isArray(state.presetGenres) && state.presetGenres.length > 0) {
       if (!state.presetGenres.some((pg) => genres.includes(pg))) return false;
     }
@@ -2434,13 +2501,13 @@ function getFilteredMovies() {
     }
 
     const jp = m.jp_providers || { flatrate: [], rent: [], buy: [] };
-    const flatrate = jp.flatrate || [];
-    const allProv = [...flatrate, ...(jp.rent || []), ...(jp.buy || [])];
+    const flatrate = normalizeProviderList(jp.flatrate);
+    const allProv = normalizeProviderList([...flatrate, ...(jp.rent || []), ...(jp.buy || [])]);
     if (flatrateOnly && flatrate.length === 0) return false;
     if (provider === "__my_subs__") {
       if (state.mySubscriptions.length > 0) {
         const targetList = flatrateOnly ? flatrate : allProv;
-        const mySubsLower = state.mySubscriptions.map((s) => s.toLowerCase());
+        const mySubsLower = state.mySubscriptions.map((s) => normalizeProviderName(s).toLowerCase());
         const matched = targetList.some((p) => {
           const pl = String(p || "").toLowerCase();
           return mySubsLower.some((sub) => pl.includes(sub));
@@ -2449,7 +2516,8 @@ function getFilteredMovies() {
       }
     } else if (provider !== "all") {
       const targetList = flatrateOnly ? flatrate : allProv;
-      if (!targetList.some((p) => p.toLowerCase().includes(provider.toLowerCase()))) return false;
+      const provNorm = normalizeProviderName(provider).toLowerCase();
+      if (!targetList.some((p) => p.toLowerCase().includes(provNorm))) return false;
     }
 
     const wStatus = state.watchMap[m.imdb_id]?.status || "unwatched";
@@ -2614,13 +2682,9 @@ function getUnrankedFiveStarMovies() {
 
 function updateRankingNavBadges() {
   const rankedCount = getRankedMoviesList().length;
-  const headerBadge = document.getElementById("header-ranking-count");
   const resultsBadge = document.getElementById("results-ranking-count");
-  if (headerBadge) headerBadge.textContent = String(rankedCount);
   if (resultsBadge) resultsBadge.textContent = String(rankedCount);
 
-  const headerRankBtn = document.getElementById("toggle-ranking-btn");
-  const headerConstBtn = document.getElementById("toggle-constellation-btn");
   const listSwitchBtn = document.getElementById("main-view-list-btn");
   const resultsRankBtn = document.getElementById("results-ranking-btn");
   const resultsConstBtn = document.getElementById("results-constellation-btn");
@@ -2629,14 +2693,6 @@ function updateRankingNavBadges() {
   const isRanking = state.activeMainView === "ranking";
   const isConst = state.activeMainView === "constellation";
 
-  if (headerRankBtn) {
-    headerRankBtn.classList.toggle("active", isRanking);
-    headerRankBtn.setAttribute("aria-pressed", String(isRanking));
-  }
-  if (headerConstBtn) {
-    headerConstBtn.classList.toggle("active", isConst);
-    headerConstBtn.setAttribute("aria-pressed", String(isConst));
-  }
   if (listSwitchBtn) {
     listSwitchBtn.classList.toggle("active", isBrowse);
     listSwitchBtn.setAttribute("aria-pressed", String(isBrowse));
@@ -2733,7 +2789,8 @@ function renderListRow(m) {
   const isWatched = w?.status === "watched";
   const isWatchlist = w?.status === "watchlist";
   const personalRank = normalizePersonalRank(w?.personal_rank);
-  const flatrate = (m.jp_providers?.flatrate || []).slice(0, 2);
+  const flatrate = normalizeProviderList(m.jp_providers?.flatrate).slice(0, 2);
+  const displayTitle = getDisplayTitle(m);
   const matchScore = m._matchScore != null ? m._matchScore : computeMatchScore(m);
   const isHighMatch = matchScore >= 85;
   const catchcopyText = m.ai_catchcopy ? String(m.ai_catchcopy).trim() : "";
@@ -2758,7 +2815,7 @@ function renderListRow(m) {
           ${personalRank != null ? `<span class="badge badge-personal-rank">🏆 歴代${personalRank}位</span>` : ""}
           ${flatrate.map((p) => `<span class="badge badge-flatrate">${escapeHtml(p)}</span>`).join("")}
         </div>
-        <h2 class="list-title">${escapeHtml(m.title_ja)}</h2>
+        <h2 class="list-title">${escapeHtml(displayTitle)}</h2>
         ${catchcopyText ? `<div class="card-catchcopy">${escapeHtml(catchcopyText)}</div>` : ""}
         <div class="list-sub">${escapeHtml(m.title_en)}${m.runtime_minutes ? ` · ${m.runtime_minutes}分` : ""} · 総合 ${Number(m.composite_score).toFixed(1)}</div>
         ${renderMoodTags(m.mood_tags, 2, { compact: true })}
@@ -2808,7 +2865,8 @@ function renderMovies() {
       const isWatched = w?.status === "watched";
       const isWatchlist = w?.status === "watchlist";
       const personalRank = normalizePersonalRank(w?.personal_rank);
-      const flatrate = (m.jp_providers?.flatrate || []).slice(0, 2);
+      const flatrate = normalizeProviderList(m.jp_providers?.flatrate).slice(0, 2);
+      const displayTitle = getDisplayTitle(m);
       const slotClass =
         m.selection_slot === "top12"
           ? "slot-top12"
@@ -2882,7 +2940,7 @@ function renderMovies() {
               <span>${m.release_year}年 · #${m.year_rank}</span>
               <span>${m.runtime_minutes ? `${m.runtime_minutes}分` : ""}</span>
             </div>
-            <h2 class="card-title">${escapeHtml(m.title_ja)}</h2>
+            <h2 class="card-title">${escapeHtml(displayTitle)}</h2>
             ${catchcopyText ? `<div class="card-catchcopy" title="${escapeHtml(catchcopyText)}">${escapeHtml(catchcopyText)}</div>` : ""}
             <div class="card-en">${escapeHtml(m.title_en)}</div>
             <div class="metrics-row">
@@ -3190,7 +3248,7 @@ async function handleQuickAction(action, imdbId, ratingValue = null) {
   // ★5ワンタッチ評価時は控えめなアクション付きトーストで2択バトルへの導線を表示
   if (action === "rate" && nextRating === 5) {
     const movie = state.movies.find((m) => m.imdb_id === imdbId);
-    const title = movie ? movie.title_ja : "この作品";
+    const title = movie ? getDisplayTitle(movie) : "この作品";
     showToast(`『${title}』を★5にしました`, {
       actionLabel: "⚔️ 順位を決める",
       onAction: () => startBattleForMovie(imdbId),
@@ -3222,7 +3280,7 @@ function buildBattleCardHtml(movie, roleLabel, roleSub, sideKey, rankBadgeText =
       </div>
       <div class="battle-poster-box">${posterHtml}</div>
       <div class="battle-card-info">
-        <h3 class="battle-card-title">${escapeHtml(movie.title_ja)}</h3>
+        <h3 class="battle-card-title">${escapeHtml(getDisplayTitle(movie))}</h3>
         <div class="battle-card-meta">${movie.release_year || ""}年${movie.director ? ` / ${escapeHtml(movie.director)}` : ""}</div>
         <div class="battle-card-sub">
           ${ratingChip}
@@ -3259,7 +3317,7 @@ function renderBattleModal() {
         <div class="battle-result-movie">
           <div class="battle-result-poster-wrap">${posterHtml}</div>
           <div class="battle-result-info">
-            <h3>${escapeHtml(target.title_ja)}</h3>
+            <h3>${escapeHtml(getDisplayTitle(target))}</h3>
             <p>${target.release_year}年 / 監督: ${escapeHtml(target.director || "不明")}</p>
             <p class="battle-result-total">現在 ${getRankedMoviesList().length}作品がランクイン中</p>
           </div>
@@ -3505,15 +3563,6 @@ function renderAnnualLogView() {
     }),
   ].join("");
 
-  const yearSelectOptionsHtml = [
-    `<option value="all" ${state.selectedLogYear === "all" ? "selected" : ""}>すべて (${watchedLogs.length}本)</option>`,
-    ...sortedYears.map((yr) => {
-      const cnt = yearCounts.get(yr) || 0;
-      const label = yr === "不明" ? `日付未設定 (${cnt}本)` : `${yr}年 (${cnt}本)`;
-      return `<option value="${escapeHtml(yr)}" ${state.selectedLogYear === yr ? "selected" : ""}>${escapeHtml(label)}</option>`;
-    }),
-  ].join("");
-
   const topGenresHtml =
     topGenres.length > 0
       ? topGenres.map(([g, c]) => `<span class="log-genre-chip">${escapeHtml(g)} (${c})</span>`).join("")
@@ -3527,6 +3576,7 @@ function renderAnnualLogView() {
             const isUnset = !effectiveDate;
             const tags = w.impression_tags || [];
             const memoPreview = w.memo ? String(w.memo).trim() : "";
+            const displayTitle = getDisplayTitle(m);
             return `
               <article class="annual-log-row" data-ranking-detail="${escapeHtml(m.imdb_id)}">
                 <div class="log-date-col">
@@ -3537,7 +3587,7 @@ function renderAnnualLogView() {
                 </div>
                 <div class="log-row-main">
                   <div class="log-row-title-line">
-                    <h3 class="log-row-title">${escapeHtml(m.title_ja)}</h3>
+                    <h3 class="log-row-title">${escapeHtml(displayTitle)}</h3>
                     <span class="log-release-year">(${m.release_year})</span>
                     ${w.my_rating != null ? `<span class="ranking-star-pill">★${w.my_rating}</span>` : ""}
                     ${w.personal_rank != null ? `<span class="badge badge-personal-rank">🏆 ${w.personal_rank}位</span>` : ""}
@@ -3564,9 +3614,6 @@ function renderAnnualLogView() {
   container.innerHTML = `
     <div class="log-filter-bar">
       <div class="log-year-tabs">${yearTabsHtml}</div>
-      <div class="log-year-select-wrap">
-        <select id="log-year-select" aria-label="鑑賞年で絞り込み">${yearSelectOptionsHtml}</select>
-      </div>
     </div>
     <div class="log-summary-grid">
       <div class="log-stat-card">
@@ -3670,7 +3717,8 @@ function renderRankingView() {
       const tierClass =
         displayRank === 1 ? "rank-tier-1" : displayRank === 2 ? "rank-tier-2" : displayRank === 3 ? "rank-tier-3" : "rank-tier-other";
       const rankText = displayRank === 1 ? "👑 1位" : `${displayRank}位`;
-      const flatrate = (m.jp_providers?.flatrate || []).slice(0, 2);
+      const flatrate = normalizeProviderList(m.jp_providers?.flatrate).slice(0, 2);
+      const displayTitle = getDisplayTitle(m);
       const tags = w.impression_tags || [];
       const isFirst = idx === 0;
       const isLast = idx === rankedList.length - 1;
@@ -3678,12 +3726,12 @@ function renderRankingView() {
       return `
         <article class="ranking-row ${tierClass}" data-imdb-id="${escapeHtml(m.imdb_id)}">
           <div class="ranking-rank-badge ${tierClass}">${rankText}</div>
-          <button type="button" class="ranking-thumb-btn" data-ranking-detail="${escapeHtml(m.imdb_id)}" aria-label="${escapeHtml(m.title_ja)}の詳細を開く">
+          <button type="button" class="ranking-thumb-btn" data-ranking-detail="${escapeHtml(m.imdb_id)}" aria-label="${escapeHtml(displayTitle)}の詳細を開く">
             ${renderPosterImageOrFallback(m, { variant: "thumb" })}
           </button>
           <div class="ranking-row-main" data-ranking-detail="${escapeHtml(m.imdb_id)}">
             <div class="ranking-row-title-line">
-              <h3 class="ranking-row-title">${escapeHtml(m.title_ja)}</h3>
+              <h3 class="ranking-row-title">${escapeHtml(displayTitle)}</h3>
               ${w.my_rating != null ? `<span class="ranking-star-pill">★${w.my_rating}</span>` : ""}
             </div>
             <div class="ranking-row-meta">${m.release_year}年${m.director ? ` / 監督: ${escapeHtml(m.director)}` : ""}${m.runtime_minutes ? ` / ${m.runtime_minutes}分` : ""}</div>
@@ -3982,7 +4030,7 @@ function openMovieModal(imdbId) {
                     <span class="similar-match-badge">マッチ ${simMatch}%</span>
                   </div>
                   <div class="similar-card-body">
-                    <div class="similar-card-title">${escapeHtml(sim.title_ja)}</div>
+                    <div class="similar-card-title">${escapeHtml(getDisplayTitle(sim))}</div>
                     <div class="similar-card-meta">${sim.release_year}年</div>
                     <div class="similar-card-reason">${escapeHtml(reasonLabel)}</div>
                   </div>
@@ -3999,6 +4047,9 @@ function openMovieModal(imdbId) {
     ? `<p class="modal-catchcopy-lead">${escapeHtml(m.ai_catchcopy)}</p>`
     : "";
   const vibeBarsHtml = renderModalVibeBarsHtml(m);
+  const displayTitle = getDisplayTitle(m);
+  const modalFlatrate = normalizeProviderList(jp.flatrate);
+  const modalRent = normalizeProviderList(jp.rent);
 
   const modalBody = document.getElementById("modal-body");
   modalBody.innerHTML = `
@@ -4006,7 +4057,7 @@ function openMovieModal(imdbId) {
     <div id="modal-content-inner" class="modal-content-inner ${hasBackdrop ? "has-backdrop" : "is-compact-header"}">
       <div class="modal-header">
         <div>
-          <h2>${escapeHtml(m.title_ja)} <span style="color:var(--text-secondary);font-size:0.9rem">(${m.release_year})</span></h2>
+          <h2>${escapeHtml(displayTitle)} <span style="color:var(--text-secondary);font-size:0.9rem">(${m.release_year})</span></h2>
           <div class="card-en">${escapeHtml(m.title_en)} ｜ 監督: ${renderClickableDirectorLinks(m.director)}${m.runtime_minutes ? ` ｜ ${m.runtime_minutes}分` : ""}${countryDisplay ? ` ｜ ${escapeHtml(countryDisplay)}` : ""}</div>
         </div>
         <button id="modal-header-close-btn" type="button" class="icon-close ${hasBackdrop ? "hidden" : ""}" data-close-modal="movie-modal" aria-label="閉じる">&times;</button>
@@ -4041,17 +4092,17 @@ function openMovieModal(imdbId) {
           <div class="detail-section">
             <h3>日本の配信状況</h3>
             <div class="providers-row">
-              ${(jp.flatrate || []).map((p) => `<span class="badge badge-flatrate">見放題: ${escapeHtml(p)}</span>`).join("")}
-              ${(jp.rent || []).map((p) => `<span class="badge badge-rent">レンタル: ${escapeHtml(p)}</span>`).join("")}
-              ${!jp.flatrate?.length && !jp.rent?.length ? `<span class="badge badge-muted">現在配信情報なし</span>` : ""}
+              ${modalFlatrate.map((p) => `<span class="badge badge-flatrate">見放題: ${escapeHtml(p)}</span>`).join("")}
+              ${modalRent.map((p) => `<span class="badge badge-rent">レンタル: ${escapeHtml(p)}</span>`).join("")}
+              ${!modalFlatrate.length && !modalRent.length ? `<span class="badge badge-muted">現在配信情報なし</span>` : ""}
             </div>
           </div>
 
           <div class="detail-section">
             <h3>外部リンク（新規タブ）</h3>
             <div class="external-links-row">
-              <a class="ext-link-btn ext-link-yt" href="https://www.youtube.com/results?search_query=${encodeURIComponent(`${m.title_ja} 映画 予告`)}" target="_blank" rel="noopener noreferrer">▶ 予告編（YouTube検索）</a>
-              <a class="ext-link-btn ext-link-filmarks" href="https://filmarks.com/search/movies?q=${encodeURIComponent(m.title_ja)}" target="_blank" rel="noopener noreferrer">📝 Filmarksで評判を見る</a>
+              <a class="ext-link-btn ext-link-yt" href="https://www.youtube.com/results?search_query=${encodeURIComponent(`${displayTitle} 映画 予告`)}" target="_blank" rel="noopener noreferrer">▶ 予告編（YouTube検索）</a>
+              <a class="ext-link-btn ext-link-filmarks" href="https://filmarks.com/search/movies?q=${encodeURIComponent(displayTitle)}" target="_blank" rel="noopener noreferrer">📝 Filmarksで評判を見る</a>
               ${
                 jp.link
                   ? `<a class="ext-link-btn ext-link-stream" href="${escapeHtml(jp.link)}" target="_blank" rel="noopener noreferrer">🎬 配信先を開く</a>`
@@ -4252,7 +4303,7 @@ function openMovieModal(imdbId) {
 }
 
 function drawGachaPicks() {
-  const sourceList = state.filteredMovies && state.filteredMovies.length > 0 ? state.filteredMovies : getFilteredMovies();
+  const sourceList = getFilteredMovies();
   const pool = sourceList.slice(0, 20);
   const subtitle = document.getElementById("gacha-subtitle");
   const container = document.getElementById("gacha-results");
@@ -4271,12 +4322,13 @@ function drawGachaPicks() {
   const picks = shuffled.slice(0, Math.min(3, shuffled.length));
   const userSignals = buildUserPreferenceSignals();
 
-  subtitle.textContent = `現在の絞り込み上位${pool.length}本からランダムに${picks.length}本を提案します`;
+  subtitle.textContent = `現在の絞り込み上位${pool.length}本（全${sourceList.length}本中）からランダムに${picks.length}本を提案します`;
 
   container.innerHTML = picks
     .map((m) => {
       const matchScore = m._matchScore != null ? m._matchScore : computeMatchScore(m, state.tasteProfile, userSignals);
-      const flatrate = m.jp_providers?.flatrate || [];
+      const flatrate = normalizeProviderList(m.jp_providers?.flatrate);
+      const displayTitle = getDisplayTitle(m);
       const summaryText = m.ai_summary || m.overview_ja || "あらすじ情報はありません。";
       return `
         <article class="gacha-card">
@@ -4285,7 +4337,7 @@ function drawGachaPicks() {
           </div>
           <div class="gacha-info-col">
             <div class="gacha-card-top">
-              <h3 class="gacha-title">${escapeHtml(m.title_ja)}</h3>
+              <h3 class="gacha-title">${escapeHtml(displayTitle)}</h3>
               <div class="gacha-meta">
                 <span>${m.release_year}年</span>
                 ${m.runtime_minutes ? `<span>${m.runtime_minutes}分</span>` : ""}
@@ -4347,14 +4399,14 @@ function buildTasteExportText() {
     const genresStr = (movie.genres || []).join(", ") || "不明";
     const tagsStr = watch.impression_tags?.length ? ` | 印象: ${watch.impression_tags.join("・")}` : "";
     const memoStr = watch.memo ? ` | メモ: ${watch.memo}` : "";
-    return `- ${movie.title_ja} (${movie.release_year}) / 監督: ${movie.director || "不明"} / ジャンル: ${genresStr} / ${ratingStr}${tagsStr}${memoStr}`;
+    return `- ${getDisplayTitle(movie)} (${movie.release_year}) / 監督: ${movie.director || "不明"} / ジャンル: ${genresStr} / ${ratingStr}${tagsStr}${memoStr}`;
   };
 
   const formatRankLine = ({ movie, watch }, idx) => {
     const rankNum = idx + 1;
     const ratingStr = watch.my_rating != null ? `★${watch.my_rating}` : "未評価";
     const tagsStr = watch.impression_tags?.length ? ` [${watch.impression_tags.join("・")}]` : "";
-    return `${rankNum}位: 『${movie.title_ja}』 (${movie.release_year} / ${movie.director || "不明"}) ${ratingStr}${tagsStr}`;
+    return `${rankNum}位: 『${getDisplayTitle(movie)}』 (${movie.release_year} / ${movie.director || "不明"}) ${ratingStr}${tagsStr}`;
   };
 
   const lines = [
@@ -4440,7 +4492,12 @@ function bindEvents() {
     "filter-sort",
   ].forEach((id) => {
     document.getElementById(id)?.addEventListener("change", () => {
-      clearActivePreset();
+      if (id === "filter-genre" && document.getElementById(id)?.value === "Horror|Thriller") {
+        // ジャンルドロップダウンでホラー・スリラーを選んだ場合も状態を整合させる
+        clearActivePreset();
+      } else {
+        clearActivePreset();
+      }
       if (id === "filter-provider" && document.getElementById(id)?.value === "__my_subs__" && state.mySubscriptions.length === 0) {
         showToast("マイサブスクが未登録のため全サービスを表示中（「📺 マイサブスク」から登録できます）", {
           actionLabel: "登録する",
@@ -4536,7 +4593,6 @@ function bindEvents() {
   const toggleRankingView = () => {
     setActiveMainView(state.activeMainView === "ranking" ? "browse" : "ranking");
   };
-  document.getElementById("toggle-ranking-btn")?.addEventListener("click", toggleRankingView);
   document.getElementById("results-ranking-btn")?.addEventListener("click", toggleRankingView);
   document.getElementById("ranking-back-btn")?.addEventListener("click", () => setActiveMainView("browse"));
 
@@ -4572,15 +4628,6 @@ function bindEvents() {
       const detailTarget = e.target.closest("[data-ranking-detail]");
       if (detailTarget) {
         openMovieModal(detailTarget.dataset.rankingDetail);
-      }
-    });
-
-    rankingView.addEventListener("change", (e) => {
-      const select = e.target.closest("#log-year-select");
-      if (select) {
-        state.selectedLogYear = select.value;
-        state._logYearUserChosen = true;
-        renderAnnualLogView();
       }
     });
   }
@@ -4798,9 +4845,6 @@ function bindEvents() {
 
   // v7: 星座マップ トグル & 戻る & ズーム
   document.getElementById("main-view-list-btn")?.addEventListener("click", () => setActiveMainView("browse"));
-  document.getElementById("toggle-constellation-btn")?.addEventListener("click", () => {
-    setActiveMainView(state.activeMainView === "constellation" ? "browse" : "constellation");
-  });
   document.getElementById("results-constellation-btn")?.addEventListener("click", () => {
     setActiveMainView("constellation");
   });
@@ -4824,7 +4868,8 @@ function bindEvents() {
   });
   document.getElementById("constellation-highlight-85")?.addEventListener("change", (e) => {
     state.constellation.highlight85Only = Boolean(e.target.checked);
-    renderConstellationView();
+    refreshConstellationDiscoveryAndNearby();
+    drawConstellationCanvas();
   });
   document.getElementById("constellation-zoom-in")?.addEventListener("click", () => zoomConstellationBy(1.32));
   document.getElementById("constellation-zoom-out")?.addEventListener("click", () => zoomConstellationBy(1 / 1.32));
@@ -4864,10 +4909,10 @@ function buildConstellationMySubIdSet() {
   if (!state.mySubscriptions || state.mySubscriptions.length === 0) {
     return new Set();
   }
-  const mySubsLower = state.mySubscriptions.map((s) => s.toLowerCase());
+  const mySubsLower = state.mySubscriptions.map((s) => normalizeProviderName(s).toLowerCase());
   const matchedSet = new Set();
   for (const m of state.movies) {
-    const flatrate = m.jp_providers?.flatrate || [];
+    const flatrate = normalizeProviderList(m.jp_providers?.flatrate);
     if (flatrate.some((p) => mySubsLower.some((sub) => String(p || "").toLowerCase().includes(sub)))) {
       matchedSet.add(m.imdb_id);
     }
@@ -5014,7 +5059,7 @@ function updateConstellationTooltip(star) {
     return;
   }
   const m = star.movie;
-  const flatrate = (m.jp_providers?.flatrate || []).slice(0, 2);
+  const flatrate = normalizeProviderList(m.jp_providers?.flatrate).slice(0, 2);
   const streamText = flatrate.length > 0 ? flatrate.join("・") : "見放題情報なし";
   const catchText = m.ai_catchcopy ? String(m.ai_catchcopy).trim() : "";
   const statusTag =
@@ -5025,7 +5070,7 @@ function updateConstellationTooltip(star) {
         : "未視聴";
 
   el.innerHTML = `
-    <div class="const-tt-title">${escapeHtml(m.title_ja)} <span style="color:var(--text-secondary);font-weight:600">(${m.release_year})</span></div>
+    <div class="const-tt-title">${escapeHtml(getDisplayTitle(m))} <span style="color:var(--text-secondary);font-weight:600">(${m.release_year})</span></div>
     ${catchText ? `<div class="const-tt-catch">${escapeHtml(catchText)}</div>` : ""}
     <div class="const-tt-meta">
       <span class="metric-chip metric-match">マッチ ${star.matchScore}%</span>
@@ -5048,17 +5093,23 @@ function refreshConstellationDiscoveryAndNearby() {
     state.constellation.mySubsOnly ||
     (filteredSet && filteredSet.size < state.movies.length);
   const nearbyAllowedSet = hasFilterConstraints ? filteredSet : null;
+  const highlight85Only = Boolean(state.constellation.highlight85Only);
+  const matchScoreMap = new Map(stars.map((s) => [s.imdb_id, s.matchScore]));
 
   let nearbyPicks = [];
   if (originStar && originStar.movie && typeof V7.selectConstellationNearbyUnwatched === "function") {
     nearbyPicks = V7.selectConstellationNearbyUnwatched(originStar.movie, state.movies, state.watchMap, {
       limit: 5,
       allowedIdSet: nearbyAllowedSet,
+      minMatchScore: highlight85Only ? 85 : null,
+      matchScoreMap,
     });
     if (nearbyPicks.length < 5 && nearbyAllowedSet) {
       const relaxed = V7.selectConstellationNearbyUnwatched(originStar.movie, state.movies, state.watchMap, {
         limit: 5,
         allowedIdSet: null,
+        minMatchScore: highlight85Only ? 85 : null,
+        matchScoreMap,
       });
       const existing = new Set(nearbyPicks.map((p) => p.movie.imdb_id));
       for (const item of relaxed) {
@@ -5108,10 +5159,11 @@ function renderConstellationJumpChips() {
       const m = s.movie;
       const isActive = state.constellation.selectedId === s.imdb_id;
       const rankLabel = s.personalRank != null ? `#${s.personalRank}` : s.rating === 5 ? "★5" : "注目";
+      const displayTitle = getDisplayTitle(m);
       return `
-        <button type="button" class="const-jump-chip ${isActive ? "is-active" : ""}" data-const-jump="${escapeHtml(s.imdb_id)}" role="listitem" title="${escapeHtml(m.title_ja)} (${m.release_year})">
+        <button type="button" class="const-jump-chip ${isActive ? "is-active" : ""}" data-const-jump="${escapeHtml(s.imdb_id)}" role="listitem" title="${escapeHtml(displayTitle)} (${m.release_year})">
           <span class="const-jump-chip-rank">${escapeHtml(rankLabel)}</span>
-          <span>${escapeHtml(m.title_ja)}</span>
+          <span>${escapeHtml(displayTitle)}</span>
         </button>
       `;
     })
@@ -5122,6 +5174,13 @@ function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
   const originEl = document.getElementById("constellation-origin-card");
   const nearbyEl = document.getElementById("constellation-nearby-list");
   if (!originEl || !nearbyEl) return;
+
+  const nearbyTitleEl = document.querySelector(".const-nearby-title");
+  if (nearbyTitleEl) {
+    nearbyTitleEl.textContent = state.constellation.highlight85Only
+      ? "✨ すぐ隣のマッチ85%以上・未視聴おすすめ（5本）"
+      : "✨ すぐ隣にある未視聴の激似おすすめ（5本）";
+  }
 
   if (!originStar || !originStar.movie) {
     originEl.innerHTML = `<div class="const-origin-empty">夜空の星または上の「★5 周辺ジャンプ」から映画を選ぶと、すぐ隣にある未視聴の激似おすすめ5本と星座ラインが表示されます。</div>`;
@@ -5142,7 +5201,7 @@ function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
     </div>
     <div class="const-origin-info">
       <div class="const-origin-eyebrow">起点の星</div>
-      <h3 class="const-origin-title">${escapeHtml(om.title_ja)}</h3>
+      <h3 class="const-origin-title">${escapeHtml(getDisplayTitle(om))}</h3>
       <div class="const-origin-meta">
         <span>${om.release_year}年</span>
         ${originRankBadge}
@@ -5154,7 +5213,9 @@ function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
   `;
 
   if (!nearbyPicks || nearbyPicks.length === 0) {
-    nearbyEl.innerHTML = `<div class="const-nearby-empty">近傍に未視聴の候補が見つかりませんでした。</div>`;
+    nearbyEl.innerHTML = state.constellation.highlight85Only
+      ? `<div class="const-nearby-empty">この条件でマッチ85%以上の未視聴候補が見つかりませんでした。</div>`
+      : `<div class="const-nearby-empty">近傍に未視聴の候補が見つかりませんでした。</div>`;
     attachPosterErrorHandlers(originEl);
     return;
   }
@@ -5167,7 +5228,7 @@ function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
       const m = item.movie;
       const star = starById.get(m.imdb_id);
       const matchScore = star ? star.matchScore : computeMatchScore(m, state.tasteProfile, userSignals);
-      const flatrate = (m.jp_providers?.flatrate || []).slice(0, 2);
+      const flatrate = normalizeProviderList(m.jp_providers?.flatrate).slice(0, 2);
       const catchText = m.ai_catchcopy ? String(m.ai_catchcopy).trim() : "";
       const flatrateHtml = flatrate.length > 0
         ? flatrate.map((p) => `<span class="badge badge-flatrate">${escapeHtml(p)}</span>`).join("")
@@ -5180,7 +5241,7 @@ function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
           </div>
           <div class="const-nearby-main">
             <div class="const-nearby-title-row">
-              <span class="const-nearby-name">${escapeHtml(m.title_ja)}</span>
+              <span class="const-nearby-name">${escapeHtml(getDisplayTitle(m))}</span>
               <span class="const-nearby-year">(${m.release_year})</span>
             </div>
             ${catchText ? `<div class="const-nearby-catch">${escapeHtml(catchText)}</div>` : ""}
@@ -5275,20 +5336,21 @@ function drawConstellationCanvas() {
   // 4. 3x2 空間グリッドの星雲グラデーション & 透かしエリア名ラベル（凡例・上下左右端との重なり/見切れ防止）
   const stageEl = document.getElementById("constellation-stage");
   const legendEl = stageEl?.querySelector(".constellation-legend-overlay");
-  let legendSafeBottom = 54;
-  let legendSafeRight = Math.min(width * 0.62, 430);
+  let legendSafeBottom = 56;
+  let legendSafeRight = Math.min(width * 0.68, 460);
   if (stageEl && legendEl) {
     const sRect = stageEl.getBoundingClientRect();
     const lRect = legendEl.getBoundingClientRect();
     if (lRect.width > 0 && lRect.height > 0 && sRect.width > 0) {
-      legendSafeBottom = Math.max(48, lRect.bottom - sRect.top + 16);
-      legendSafeRight = Math.max(180, lRect.right - sRect.left + 16);
+      legendSafeBottom = Math.max(52, lRect.bottom - sRect.top + 18);
+      legendSafeRight = Math.max(180, lRect.right - sRect.left + 18);
     }
   }
-  const safeLeftMargin = 20;
-  const safeRightMargin = 20;
-  const safeTopMargin = 24;
-  const safeBottomMargin = 46;
+  const isCompactStage = width < 560;
+  const safeLeftMargin = isCompactStage ? 16 : 22;
+  const safeRightMargin = isCompactStage ? 16 : 22;
+  const safeTopMargin = isCompactStage ? 26 : 28;
+  const safeBottomMargin = isCompactStage ? 52 : 52;
   const tooltipEl = stageEl?.querySelector("#constellation-tooltip");
   let tooltipSafeTop = height - safeBottomMargin;
   let tooltipSafeRight = 0;
@@ -5296,7 +5358,7 @@ function drawConstellationCanvas() {
     const sRect = stageEl.getBoundingClientRect();
     const tRect = tooltipEl.getBoundingClientRect();
     if (tRect.width > 0 && tRect.height > 0 && sRect.width > 0) {
-      tooltipSafeTop = Math.min(tooltipSafeTop, Math.max(height * 0.45, tRect.top - sRect.top - 14));
+      tooltipSafeTop = Math.min(tooltipSafeTop, Math.max(height * 0.42, tRect.top - sRect.top - 16));
       tooltipSafeRight = Math.max(0, tRect.right - sRect.left + 16);
     }
   }
@@ -5321,7 +5383,9 @@ function drawConstellationCanvas() {
 
     if (area.label && centerPt.x > -140 && centerPt.x < width + 140 && centerPt.y > -80 && centerPt.y < height + 80) {
       ctx.save();
-      ctx.font = "700 12px 'Noto Sans JP', sans-serif";
+      ctx.font = isCompactStage
+        ? "700 11px 'Noto Sans JP', sans-serif"
+        : "700 12px 'Noto Sans JP', sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
       const labelWidth = ctx.measureText(area.label).width;
@@ -5351,7 +5415,7 @@ function drawConstellationCanvas() {
             return { x, y };
           })();
 
-      ctx.fillStyle = "rgba(186, 214, 255, 0.18)";
+      ctx.fillStyle = "rgba(210, 230, 255, 0.30)";
       ctx.fillText(area.label, pos.x, pos.y);
       ctx.restore();
     }
@@ -5425,15 +5489,15 @@ function drawConstellationCanvas() {
 
     const isOrigin = s.imdb_id === activeId;
     const isNeighbor = connectedIdSet.has(s.imdb_id);
-    const is85Unwatched = !s.isWatched && !s.isWatchlist && s.matchScore >= 85;
+    const is85Unwatched = !s.isWatched && s.matchScore >= 85;
     let dimMultiplier = 1.0;
 
     if (highlight85Only && !isOrigin && !isNeighbor) {
       if (!is85Unwatched) {
-        dimMultiplier = s.category === "rating5" ? 0.35 : 0.22;
+        dimMultiplier = s.category === "rating5" ? 0.22 : 0.08;
       }
     } else if (mySubsOnly && !s.isMatchesFilter && !isOrigin && !isNeighbor && s.category !== "rating5") {
-      dimMultiplier = 0.3;
+      dimMultiplier = 0.22;
     }
 
     const r = s.baseRadius * (s.category === "unwatched_dim" ? Math.min(1.2, zoomScale) : zoomScale);
@@ -5473,9 +5537,24 @@ function drawConstellationCanvas() {
       ctx.fillStyle = `rgba(186, 214, 255, ${s.stardustAlpha || 0.32})`;
     }
 
+    const starRadius = isOrigin
+      ? r + 1.8
+      : isNeighbor
+        ? Math.max(r, 3.6)
+        : highlight85Only && is85Unwatched
+          ? Math.max(r, 3.6)
+          : r;
     ctx.beginPath();
-    ctx.arc(pos.x, pos.y, isOrigin ? r + 1.8 : isNeighbor ? Math.max(r, 3.6) : r, 0, Math.PI * 2);
+    ctx.arc(pos.x, pos.y, starRadius, 0, Math.PI * 2);
     ctx.fill();
+
+    if (highlight85Only && is85Unwatched && !isOrigin && !isNeighbor) {
+      ctx.strokeStyle = "rgba(125, 211, 252, 0.65)";
+      ctx.lineWidth = 1.0;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, starRadius + 2.4, 0, Math.PI * 2);
+      ctx.stroke();
+    }
 
     if (isOrigin) {
       ctx.globalAlpha = 1;
@@ -5522,7 +5601,7 @@ function drawConstellationCanvas() {
   for (const { star: s, force } of labelCandidates) {
     const pos = screenPts.get(s.imdb_id);
     if (!pos || pos.x < 8 || pos.x > width - 36 || pos.y < 14 || pos.y > height - 14) continue;
-    const title = String(s.movie.title_ja || "").slice(0, 15);
+    const title = String(getDisplayTitle(s.movie) || "").slice(0, 15);
     const tx = pos.x + s.baseRadius * zoomScale + 6;
     const ty = pos.y;
     const tw = ctx.measureText(title).width;

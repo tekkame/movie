@@ -432,13 +432,22 @@
 
     const limit = Math.max(1, Number(options.limit ?? 5));
     const allowedIdSet = options.allowedIdSet instanceof Set ? options.allowedIdSet : null;
+    const minMatchScore = options.minMatchScore != null ? Number(options.minMatchScore) : null;
+    const matchScoreMap = options.matchScoreMap instanceof Map ? options.matchScoreMap : null;
+    const getScore = (cand) => {
+      if (!cand) return 0;
+      if (matchScoreMap && matchScoreMap.has(cand.imdb_id)) return Number(matchScoreMap.get(cand.imdb_id));
+      if (cand._matchScore != null) return Number(cand._matchScore);
+      return Number(cand.composite_score ?? 70);
+    };
+
     const list = Array.isArray(allMovies) ? allMovies : [];
     const movieMap = new Map();
     for (const m of list) {
       if (m && m.imdb_id) movieMap.set(m.imdb_id, m);
     }
 
-    const isEligible = (cand) => {
+    const isEligible = (cand, enforceMinMatch = true) => {
       if (!cand || !cand.imdb_id || cand.imdb_id === originMovie.imdb_id) return false;
       const cx = cand.map_x != null ? Number(cand.map_x) : NaN;
       const cy = cand.map_y != null ? Number(cand.map_y) : NaN;
@@ -446,6 +455,9 @@
       const w = watchMap?.[cand.imdb_id];
       if (w && (w.status === "watched" || w.my_rating != null)) return false;
       if (allowedIdSet && !allowedIdSet.has(cand.imdb_id)) return false;
+      if (enforceMinMatch && minMatchScore != null && Number.isFinite(minMatchScore)) {
+        if (getScore(cand) < minMatchScore) return false;
+      }
       return true;
     };
 
@@ -458,7 +470,7 @@
       const cleanId = String(simId || "").trim();
       if (!cleanId || pickedIds.has(cleanId)) continue;
       const cand = movieMap.get(cleanId);
-      if (!isEligible(cand)) continue;
+      if (!isEligible(cand, true)) continue;
       const distance = Math.hypot(Number(cand.map_x) - ox, Number(cand.map_y) - oy);
       picks.push({ movie: cand, source: "similar", distance });
       pickedIds.add(cleanId);
@@ -468,7 +480,7 @@
       const candidates = [];
       for (const cand of list) {
         if (!cand || !cand.imdb_id || pickedIds.has(cand.imdb_id)) continue;
-        if (!isEligible(cand)) continue;
+        if (!isEligible(cand, true)) continue;
         const distance = Math.hypot(Number(cand.map_x) - ox, Number(cand.map_y) - oy);
         candidates.push({ movie: cand, source: "distance", distance });
       }
@@ -794,6 +806,55 @@
     return Math.round(Math.max(0, Math.min(99, score)));
   }
 
+  function getDisplayTitle(movie) {
+    if (!movie) return "No Title";
+    const ja = String(movie.title_ja || "").trim();
+    const en = String(movie.title_en || "").trim();
+    const orig = String(movie.original_title || "").trim();
+    const fallback = en || orig || ja || "No Title";
+    if (!ja) return fallback;
+
+    const hasJapanese = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uFF66-\uFF9F々〆〇]/.test(ja);
+    const hasAsciiAlnum = /[A-Za-z0-9]/.test(ja);
+    const allLetters = ja.match(/\p{L}/gu) || [];
+    const cjkOrLatinLetters =
+      ja.match(/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uFF66-\uFF9F々〆〇A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/gu) ||
+      [];
+
+    if (!hasJapanese && !hasAsciiAlnum) {
+      return fallback;
+    }
+    if (allLetters.length > 0 && cjkOrLatinLetters.length / allLetters.length < 0.5) {
+      return fallback;
+    }
+    return ja;
+  }
+
+  function normalizeProviderName(name) {
+    let s = String(name ?? "").trim().replace(/\s+/g, " ");
+    if (!s) return "";
+    s = s
+      .replace(/\s+(?:Standard\s+with\s+Ads|with\s+Ads)$/i, "")
+      .replace(/\s*\((?:Standard\s+with\s+Ads|with\s+Ads)\)$/i, "")
+      .trim();
+    return s;
+  }
+
+  function normalizeProviderList(providers) {
+    const list = Array.isArray(providers) ? providers : [];
+    const out = [];
+    const seen = new Set();
+    for (const raw of list) {
+      const norm = normalizeProviderName(raw);
+      if (!norm) continue;
+      const key = norm.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(norm);
+    }
+    return out;
+  }
+
   return {
     VIBE_AXES,
     DEFAULT_VIBE_FILTER,
@@ -813,5 +874,8 @@
     matchesMovieSearchQuery,
     inferAwardsBonus,
     computeMatchScore,
+    getDisplayTitle,
+    normalizeProviderName,
+    normalizeProviderList,
   };
 });

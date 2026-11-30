@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+JP:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css?v=20261130b" />
+  <link rel="stylesheet" href="./style.css?v=20261130c" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
@@ -22,8 +22,6 @@
         </div>
       </div>
       <div class="header-actions">
-        <button id="toggle-ranking-btn" class="btn btn-secondary ranking-nav-btn" type="button" aria-pressed="false">🏆 マイランキング <span id="header-ranking-count" class="ranking-count-badge">0</span></button>
-        <button id="toggle-constellation-btn" class="btn btn-secondary constellation-nav-btn" type="button" aria-pressed="false">🌌 星座マップ</button>
         <button id="toggle-taste-panel-btn" class="btn btn-secondary" type="button" aria-expanded="false" aria-controls="taste-guide-panel">🧠 好み分析・使い方</button>
         <button id="copy-taste-btn" class="btn btn-secondary" type="button" title="評価履歴と好みプロファイルをAI相談用にコピー">🧠 好みデータをコピー</button>
         <span id="auth-status-badge" class="badge badge-muted">閲覧モード</span>
@@ -189,7 +187,7 @@
               <label for="filter-provider">配信サービス</label>
               <select id="filter-provider">
                 <option value="all">指定なし</option>
-                <option value="__my_subs__">📺 マイサブスク（登録済みすべて）</option>
+                <option value="__my_subs__">📺 マイサブスク</option>
                 <option value="U-NEXT">U-NEXT</option>
                 <option value="Amazon Prime Video">Amazon Prime Video</option>
                 <option value="Netflix">Netflix</option>
@@ -464,9 +462,9 @@
     </form>
   </dialog>
 
-  <script src="./config.example.js?v=20261130b"></script>
-  <script src="./config.js?v=20261130b" onerror="/* config.js未配置時はデモモードで動作 */"></script>
-  <script src="./v7_logic.js?v=20261130b"></script>
-  <script src="./app.js?v=20261130b"></script>
+  <script src="./config.example.js?v=20261130c"></script>
+  <script src="./config.js?v=20261130c" onerror="/* config.js未配置時はデモモードで動作 */"></script>
+  <script src="./v7_logic.js?v=20261130c"></script>
+  <script src="./app.js?v=20261130c"></script>
 </body>
 </html>

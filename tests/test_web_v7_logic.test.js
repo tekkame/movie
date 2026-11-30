@@ -310,3 +310,83 @@ test("computeMatchScore applies avoid_directors penalty (-8) to Damien Chazelle 
   const enScore = logic.computeMatchScore(westernAnime, profile, null);
   assert.ok(jpScore > enScore, `expected JP anime ${jpScore} > EN anime ${enScore}`);
 });
+
+test("getDisplayTitle falls back to title_en/original_title when title_ja lacks CJK/Latin script", () => {
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "सतलुज", title_en: "Punjab '95", original_title: "Satluj" }),
+    "Punjab '95"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "आर्टिकल 370", title_en: "Article 370", original_title: "Article 370" }),
+    "Article 370"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "ਪੰਜਾਬ 95", title_en: "Punjab '95", original_title: "Punjab '95" }),
+    "Punjab '95"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "Война и мир", title_en: "War and Peace" }),
+    "War and Peace"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "π", title_en: "Pi", original_title: "Pi" }),
+    "Pi"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "", title_en: "", original_title: "Original Only" }),
+    "Original Only"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "ラ・ラ・ランド", title_en: "La La Land" }),
+    "ラ・ラ・ランド"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "PERFECT DAYS", title_en: "Perfect Days" }),
+    "PERFECT DAYS"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "シン・エヴァンゲリオン劇場版:||", title_en: "Evangelion" }),
+    "シン・エヴァンゲリオン劇場版:||"
+  );
+});
+
+test("normalizeProviderName and normalizeProviderList strip with Ads suffixes and deduplicate", () => {
+  assert.equal(logic.normalizeProviderName("Netflix Standard with Ads"), "Netflix");
+  assert.equal(logic.normalizeProviderName("Amazon Prime Video with Ads"), "Amazon Prime Video");
+  assert.equal(logic.normalizeProviderName("U-NEXT"), "U-NEXT");
+  assert.deepEqual(
+    logic.normalizeProviderList([
+      "Netflix",
+      "Netflix Standard with Ads",
+      "Amazon Prime Video with Ads",
+      "Amazon Prime Video",
+      "U-NEXT",
+      "U-NEXT",
+    ]),
+    ["Netflix", "Amazon Prime Video", "U-NEXT"]
+  );
+});
+
+test("selectConstellationNearbyUnwatched filters by minMatchScore when highlight85 is active", () => {
+  const origin = { imdb_id: "tt_o", map_x: 50, map_y: 50, similar_ids: ["tt_low_sim", "tt_hi_sim"] };
+  const movies = [
+    origin,
+    { imdb_id: "tt_low_sim", map_x: 51, map_y: 51, composite_score: 70 },
+    { imdb_id: "tt_hi_sim", map_x: 60, map_y: 60, composite_score: 88 },
+    { imdb_id: "tt_low_near", map_x: 50.5, map_y: 50.5, composite_score: 75 },
+    { imdb_id: "tt_hi_near", map_x: 52, map_y: 52, composite_score: 90 },
+  ];
+  const matchMap = new Map([
+    ["tt_low_sim", 78],
+    ["tt_hi_sim", 89],
+    ["tt_low_near", 80],
+    ["tt_hi_near", 86],
+  ]);
+  const picks = logic.selectConstellationNearbyUnwatched(origin, movies, {}, {
+    limit: 5,
+    minMatchScore: 85,
+    matchScoreMap: matchMap,
+  });
+  assert.deepEqual(picks.map((p) => p.movie.imdb_id), ["tt_hi_sim", "tt_hi_near"]);
+});
+
