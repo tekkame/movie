@@ -815,16 +815,13 @@
     if (!ja) return fallback;
 
     const hasJapanese = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uFF66-\uFF9F々〆〇]/.test(ja);
-    const hasAsciiAlnum = /[A-Za-z0-9]/.test(ja);
+    const hasLatinLetter = /[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/.test(ja);
     const allLetters = ja.match(/\p{L}/gu) || [];
-    const cjkOrLatinLetters =
-      ja.match(/[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uFF66-\uFF9F々〆〇A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/gu) ||
-      [];
+    const cjkOrLatinLetterRe =
+      /^[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uFF66-\uFF9F々〆〇A-Za-z\u00C0-\u024F\u1E00-\u1EFF]$/;
+    const hasForeignScript = allLetters.some((ch) => !cjkOrLatinLetterRe.test(ch));
 
-    if (!hasJapanese && !hasAsciiAlnum) {
-      return fallback;
-    }
-    if (allLetters.length > 0 && cjkOrLatinLetters.length / allLetters.length < 0.5) {
+    if ((hasForeignScript && !hasJapanese) || (!hasJapanese && !hasLatinLetter)) {
       return fallback;
     }
     return ja;
@@ -834,8 +831,8 @@
     let s = String(name ?? "").trim().replace(/\s+/g, " ");
     if (!s) return "";
     s = s
-      .replace(/\s+(?:Standard\s+with\s+Ads|with\s+Ads)$/i, "")
-      .replace(/\s*\((?:Standard\s+with\s+Ads|with\s+Ads)\)$/i, "")
+      .replace(/(?:\s*-\s*|\s+)(?:(?:Basic|Standard)\s+)?with\s+Ads$/i, "")
+      .replace(/\s*\((?:(?:Basic|Standard)\s+)?with\s+Ads\)$/i, "")
       .trim();
     return s;
   }

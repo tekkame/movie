@@ -321,6 +321,10 @@ test("getDisplayTitle falls back to title_en/original_title when title_ja lacks 
     "Article 370"
   );
   assert.equal(
+    logic.getDisplayTitle({ title_ja: "आर्टिकल 370 Part A", title_en: "Article 370", original_title: "Article 370" }),
+    "Article 370"
+  );
+  assert.equal(
     logic.getDisplayTitle({ title_ja: "ਪੰਜਾਬ 95", title_en: "Punjab '95", original_title: "Punjab '95" }),
     "Punjab '95"
   );
@@ -331,6 +335,10 @@ test("getDisplayTitle falls back to title_en/original_title when title_ja lacks 
   assert.equal(
     logic.getDisplayTitle({ title_ja: "π", title_en: "Pi", original_title: "Pi" }),
     "Pi"
+  );
+  assert.equal(
+    logic.getDisplayTitle({ title_ja: "８ 1／2", title_en: "8½", original_title: "8½" }),
+    "8½"
   );
   assert.equal(
     logic.getDisplayTitle({ title_ja: "", title_en: "", original_title: "Original Only" }),
@@ -352,6 +360,7 @@ test("getDisplayTitle falls back to title_en/original_title when title_ja lacks 
 
 test("normalizeProviderName and normalizeProviderList strip with Ads suffixes and deduplicate", () => {
   assert.equal(logic.normalizeProviderName("Netflix Standard with Ads"), "Netflix");
+  assert.equal(logic.normalizeProviderName("Netflix Basic with Ads"), "Netflix");
   assert.equal(logic.normalizeProviderName("Amazon Prime Video with Ads"), "Amazon Prime Video");
   assert.equal(logic.normalizeProviderName("U-NEXT"), "U-NEXT");
   assert.deepEqual(

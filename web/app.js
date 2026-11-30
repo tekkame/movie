@@ -440,8 +440,12 @@ function getDisplayTitle(movie) {
   const fallback = en || orig || ja || "No Title";
   if (!ja) return fallback;
   const hasJapanese = /[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uFF66-\uFF9F々〆〇]/.test(ja);
-  const hasAsciiAlnum = /[A-Za-z0-9]/.test(ja);
-  if (!hasJapanese && !hasAsciiAlnum) return fallback;
+  const hasLatinLetter = /[A-Za-z\u00C0-\u024F\u1E00-\u1EFF]/.test(ja);
+  const allLetters = ja.match(/\p{L}/gu) || [];
+  const cjkOrLatinLetterRe =
+    /^[\u3040-\u309F\u30A0-\u30FF\u4E00-\u9FFF\u3400-\u4DBF\uFF66-\uFF9F々〆〇A-Za-z\u00C0-\u024F\u1E00-\u1EFF]$/;
+  const hasForeignScript = allLetters.some((ch) => !cjkOrLatinLetterRe.test(ch));
+  if ((hasForeignScript && !hasJapanese) || (!hasJapanese && !hasLatinLetter)) return fallback;
   return ja;
 }
 
@@ -452,8 +456,8 @@ function normalizeProviderName(name) {
   return String(name ?? "")
     .trim()
     .replace(/\s+/g, " ")
-    .replace(/\s+(?:Standard\s+with\s+Ads|with\s+Ads)$/i, "")
-    .replace(/\s*\((?:Standard\s+with\s+Ads|with\s+Ads)\)$/i, "")
+    .replace(/(?:\s*-\s*|\s+)(?:(?:Basic|Standard)\s+)?with\s+Ads$/i, "")
+    .replace(/\s*\((?:(?:Basic|Standard)\s+)?with\s+Ads\)$/i, "")
     .trim();
 }
 
@@ -5336,14 +5340,14 @@ function drawConstellationCanvas() {
   // 4. 3x2 空間グリッドの星雲グラデーション & 透かしエリア名ラベル（凡例・上下左右端との重なり/見切れ防止）
   const stageEl = document.getElementById("constellation-stage");
   const legendEl = stageEl?.querySelector(".constellation-legend-overlay");
-  let legendSafeBottom = 56;
-  let legendSafeRight = Math.min(width * 0.68, 460);
+  let legendSafeBottom = 72;
+  let legendSafeRight = Math.min(width * 0.72, 480);
   if (stageEl && legendEl) {
     const sRect = stageEl.getBoundingClientRect();
     const lRect = legendEl.getBoundingClientRect();
     if (lRect.width > 0 && lRect.height > 0 && sRect.width > 0) {
-      legendSafeBottom = Math.max(52, lRect.bottom - sRect.top + 18);
-      legendSafeRight = Math.max(180, lRect.right - sRect.left + 18);
+      legendSafeBottom = Math.max(72, Math.ceil(lRect.bottom - sRect.top + 28));
+      legendSafeRight = Math.max(200, Math.ceil(lRect.right - sRect.left + 20));
     }
   }
   const isCompactStage = width < 560;
@@ -5395,20 +5399,20 @@ function drawConstellationCanvas() {
             safeRight: safeRightMargin,
             safeTop: safeTopMargin,
             safeBottom: safeBottomMargin,
-            legendRight: area.row === 0 ? legendSafeRight : 0,
-            legendBottom: area.row === 0 ? legendSafeBottom : 0,
-            tooltipRight: area.row === 1 ? tooltipSafeRight : 0,
-            tooltipTop: area.row === 1 ? tooltipSafeTop : height,
+            legendRight: legendSafeRight,
+            legendBottom: legendSafeBottom,
+            tooltipRight: tooltipSafeRight,
+            tooltipTop: tooltipSafeTop,
           })
         : (() => {
             const halfW = labelWidth / 2;
             const minX = Math.min(width * 0.5, safeLeftMargin + halfW);
             const maxX = Math.max(minX, width - safeRightMargin - halfW);
             const x = Math.max(minX, Math.min(maxX, centerPt.x));
-            const minYBase = area.row === 0 && x - halfW < legendSafeRight
+            const minYBase = x - halfW < legendSafeRight
               ? Math.max(safeTopMargin, legendSafeBottom)
               : safeTopMargin;
-            const maxYBase = area.row === 1 && tooltipSafeRight > 0 && x - halfW < tooltipSafeRight
+            const maxYBase = tooltipSafeRight > 0 && x - halfW < tooltipSafeRight
               ? Math.max(minYBase, tooltipSafeTop)
               : Math.max(minYBase, height - safeBottomMargin);
             const y = Math.max(minYBase, Math.min(maxYBase, centerPt.y));
