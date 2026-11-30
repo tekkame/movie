@@ -4649,8 +4649,12 @@ input[type="date"] {
 }
 
 .const-origin-poster {
+  position: relative;
   width: 48px;
+  min-width: 48px;
   height: 72px;
+  min-height: 72px;
+  aspect-ratio: 2 / 3;
   border-radius: 6px;
   overflow: hidden;
   flex-shrink: 0;
@@ -4659,10 +4663,13 @@ input[type="date"] {
 }
 
 .const-origin-poster img {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  opacity: 1;
 }
 
 .const-origin-info {
@@ -4753,8 +4760,12 @@ input[type="date"] {
 }
 
 .const-nearby-poster {
+  position: relative;
   width: 44px;
+  min-width: 44px;
   height: 66px;
+  min-height: 66px;
+  aspect-ratio: 2 / 3;
   border-radius: 5px;
   overflow: hidden;
   flex-shrink: 0;
@@ -4763,10 +4774,13 @@ input[type="date"] {
 }
 
 .const-nearby-poster img {
+  position: relative;
+  z-index: 1;
   width: 100%;
   height: 100%;
   object-fit: cover;
   display: block;
+  opacity: 1;
 }
 
 .const-nearby-main {

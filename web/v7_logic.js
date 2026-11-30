@@ -389,6 +389,41 @@
     return cells.sort((a, b) => a.index - b.index);
   }
 
+  function computeNebulaAreaLabelPosition(
+    rawX,
+    rawY,
+    labelWidth,
+    width,
+    height,
+    options = {}
+  ) {
+    const safeLeft = Number(options.safeLeft ?? 20);
+    const safeRight = Number(options.safeRight ?? 20);
+    const safeTop = Number(options.safeTop ?? 24);
+    const safeBottom = Number(options.safeBottom ?? 46);
+    const legendRight = Number(options.legendRight ?? 0);
+    const legendBottom = Number(options.legendBottom ?? 0);
+    const tooltipRight = Number(options.tooltipRight ?? 0);
+    const tooltipTop = Number(options.tooltipTop ?? height);
+
+    const halfW = Math.max(0, Number(labelWidth || 0) / 2);
+    const minX = Math.min(width * 0.5, safeLeft + halfW);
+    const maxX = Math.max(minX, width - safeRight - halfW);
+    const x = clampNum(rawX, minX, maxX);
+
+    const overlapsLegendHorizontally = legendRight > 0 && x - halfW < legendRight;
+    const minY = overlapsLegendHorizontally ? Math.max(safeTop, legendBottom) : safeTop;
+    const overlapsTooltipHorizontally = tooltipRight > 0 && x - halfW < tooltipRight;
+    const baseMaxY = height - safeBottom;
+    const maxY = Math.max(
+      minY,
+      overlapsTooltipHorizontally ? Math.min(baseMaxY, tooltipTop) : baseMaxY
+    );
+    const y = clampNum(rawY, minY, maxY);
+
+    return { x, y };
+  }
+
   function selectConstellationNearbyUnwatched(originMovie, allMovies, watchMap = {}, options = {}) {
     if (!originMovie || !originMovie.imdb_id) return [];
     const ox = Number(originMovie.map_x);
@@ -558,6 +593,11 @@
   function normalizeSearchText(str) {
     return String(str ?? "")
       .normalize("NFKC")
+      // カタカナ（ァ-ヶ）をひらがな（ぁ-ゖ）へ揃える
+      .replace(/[\u30A1-\u30F6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60))
+      // 濁点・半濁点の表記揺れ（例: ブラザーズ vs ブラザース）や結合文字を吸収
+      .normalize("NFKD")
+      .replace(/[\u3099\u309A]/g, "")
       .toLowerCase()
       .replace(/[・･·\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~：'"’‘“”＝=]+/g, "");
   }
@@ -763,6 +803,7 @@
     renderVibeStarText,
     buildConstellationStarModel,
     computeConstellationGridAreas,
+    computeNebulaAreaLabelPosition,
     selectConstellationNearbyUnwatched,
     getConstellationOriginChips,
     pickDefaultConstellationOrigin,

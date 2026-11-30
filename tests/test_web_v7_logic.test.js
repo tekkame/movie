@@ -193,10 +193,10 @@ test("mergeSimilarUnwatchedMovies prioritizes unwatched similar_ids then fills w
   assert.equal(merged[2].source, "rule");
 });
 
-test("normalizeSearchText and matchesMovieSearchQuery reliably match tt0080455 (ブルース・ブラザーズ)", () => {
+test("normalizeSearchText and matchesMovieSearchQuery reliably match tt0080455 (ブルース・ブラザーズ / ブルース・ブラザース)", () => {
   const bluesBrothers = {
     imdb_id: "tt0080455",
-    title_ja: "ブルース・ブラザーズ",
+    title_ja: "ブルース・ブラザース",
     title_en: "The Blues Brothers",
     original_title: "The Blues Brothers",
     director: "John Landis",
@@ -207,8 +207,10 @@ test("normalizeSearchText and matchesMovieSearchQuery reliably match tt0080455 (
   };
 
   assert.equal(logic.matchesMovieSearchQuery(bluesBrothers, "ブルース・ブラザーズ"), true);
+  assert.equal(logic.matchesMovieSearchQuery(bluesBrothers, "ブルース・ブラザース"), true);
   assert.equal(logic.matchesMovieSearchQuery(bluesBrothers, "ブルース･ブラザーズ"), true);
   assert.equal(logic.matchesMovieSearchQuery(bluesBrothers, "ブルースブラザーズ"), true);
+  assert.equal(logic.matchesMovieSearchQuery(bluesBrothers, "ぶるーす・ぶらざーず"), true);
   assert.equal(logic.matchesMovieSearchQuery(bluesBrothers, "ﾌﾞﾙｰｽ・ﾌﾞﾗｻﾞｰｽﾞ"), true);
   assert.equal(logic.matchesMovieSearchQuery(bluesBrothers, "Blues Brothers"), true);
   assert.equal(logic.matchesMovieSearchQuery(bluesBrothers, "存在しない映画"), false);
@@ -217,8 +219,42 @@ test("normalizeSearchText and matchesMovieSearchQuery reliably match tt0080455 (
     logic.normalizeSearchText("スパイダーマン：アクロス・ザ・スパイダーバース"),
     logic.normalizeSearchText("スパイダーマン:アクロス･ザ･スパイダーバース")
   );
-  assert.equal(logic.normalizeSearchText("Se7en / ｾﾌﾞﾝ"), "se7enセブン");
+  assert.equal(logic.normalizeSearchText("Se7en / ｾﾌﾞﾝ"), "se7enせふん");
   assert.equal(logic.normalizeSearchText(null), "");
+});
+
+test("computeNebulaAreaLabelPosition keeps area labels clear of top-left legend and bottom/edge clipping", () => {
+  const topLeft = logic.computeNebulaAreaLabelPosition(180, 14, 140, 820, 560, {
+    safeLeft: 20,
+    safeRight: 20,
+    safeTop: 24,
+    safeBottom: 28,
+    legendRight: 400,
+    legendBottom: 56,
+  });
+  assert.ok(topLeft.y >= 56, `expected y >= 56, got ${topLeft.y}`);
+  assert.ok(topLeft.x - 70 >= 20, `expected left edge >= 20, got ${topLeft.x - 70}`);
+
+  const bottomClipped = logic.computeNebulaAreaLabelPosition(805, 558, 160, 820, 560, {
+    safeLeft: 20,
+    safeRight: 20,
+    safeTop: 24,
+    safeBottom: 46,
+    tooltipRight: 310,
+    tooltipTop: 400,
+  });
+  assert.ok(bottomClipped.y <= 560 - 46, `expected bottom y <= 514, got ${bottomClipped.y}`);
+  assert.ok(bottomClipped.x + 80 <= 820 - 20, `expected right edge <= 800, got ${bottomClipped.x + 80}`);
+
+  const bottomLeftTooltip = logic.computeNebulaAreaLabelPosition(180, 500, 140, 820, 560, {
+    safeLeft: 20,
+    safeRight: 20,
+    safeTop: 24,
+    safeBottom: 46,
+    tooltipRight: 310,
+    tooltipTop: 400,
+  });
+  assert.ok(bottomLeftTooltip.y <= 400, `expected y <= 400 above tooltip, got ${bottomLeftTooltip.y}`);
 });
 
 test("computeMatchScore applies avoid_directors penalty (-8) to Damien Chazelle (tt3783958) and jp_anime_bonus", () => {

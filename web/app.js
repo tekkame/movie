@@ -448,7 +448,7 @@ function buildCinemaFallbackHtml(movie, variant = "card") {
   return `<div class="${extraClass}"><span class="fallback-cinema-icon" aria-hidden="true">🎬</span><strong>${escapeHtml(titleJa)}</strong>${subText ? `<span>${escapeHtml(subText)}</span>` : ""}</div>`;
 }
 
-function renderPosterImageOrFallback(movie, { variant = "card", imgClass = "", extraWrapperClass = "" } = {}) {
+function renderPosterImageOrFallback(movie, { variant = "card", imgClass = "", extraWrapperClass = "", loading = null } = {}) {
   const url = movie?.poster_url ? String(movie.poster_url).trim() : "";
   const fallbackHtml = buildCinemaFallbackHtml(movie, variant);
   if (!url) {
@@ -461,7 +461,12 @@ function renderPosterImageOrFallback(movie, { variant = "card", imgClass = "", e
     return fallbackHtml;
   }
   const clsAttr = imgClass ? ` class="${escapeHtml(imgClass)}"` : "";
-  const loadingAttr = variant === "card" || variant === "thumb" || variant === "similar" ? ` loading="lazy"` : "";
+  const resolvedLoading = loading != null
+    ? loading
+    : variant === "card" || variant === "thumb" || variant === "similar"
+      ? "lazy"
+      : "eager";
+  const loadingAttr = resolvedLoading === "lazy" ? ` loading="lazy"` : ` loading="eager" decoding="async"`;
   if (variant === "modal") {
     return `<div class="modal-poster-box ${escapeHtml(extraWrapperClass)}"><img${clsAttr} src="${escapeHtml(url)}" alt="${escapeHtml(movie?.title_ja || "")}" data-poster-fallback="true" />${fallbackHtml.replace('class="', 'class="is-hidden-fallback ')}</div>`;
   }
@@ -488,7 +493,7 @@ function attachPosterErrorHandlers(root = document) {
       }
     };
     img.addEventListener("error", triggerFallback, { once: true });
-    if (img.complete && img.naturalWidth === 0) {
+    if (img.complete && img.naturalWidth === 0 && img.loading !== "lazy" && img.currentSrc) {
       triggerFallback();
     }
   });
@@ -782,7 +787,7 @@ function activateDemoMode(customMessageHtml = null) {
 
 async function loadTasteProfile() {
   try {
-    const resp = await fetch("./taste_profile.json", { cache: "no-store" });
+    const resp = await fetch(`./taste_profile.json?v=${Date.now()}`, { cache: "no-store" });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const parsed = await resp.json();
     state.tasteProfile = {
@@ -796,7 +801,7 @@ async function loadTasteProfile() {
 
 async function loadCountryMap() {
   try {
-    const resp = await fetch("./country_map.json", { cache: "no-store" });
+    const resp = await fetch(`./country_map.json?v=${Date.now()}`, { cache: "no-store" });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const parsed = await resp.json();
     state.countryMap = parsed && typeof parsed === "object" ? parsed : {};
@@ -2364,6 +2369,9 @@ function normalizeSearchText(str) {
   }
   return String(str ?? "")
     .normalize("NFKC")
+    .replace(/[\u30A1-\u30F6]/g, (ch) => String.fromCharCode(ch.charCodeAt(0) - 0x60))
+    .normalize("NFKD")
+    .replace(/[\u3099\u309A]/g, "")
     .toLowerCase()
     .replace(/[・･·\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~：'"’‘“”＝=]+/g, "");
 }
@@ -5130,7 +5138,7 @@ function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
 
   originEl.innerHTML = `
     <div class="const-origin-poster">
-      ${renderPosterImageOrFallback(om, { variant: "thumb" })}
+      ${renderPosterImageOrFallback(om, { variant: "thumb", loading: "eager" })}
     </div>
     <div class="const-origin-info">
       <div class="const-origin-eyebrow">起点の星</div>
@@ -5168,7 +5176,7 @@ function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
       return `
         <article class="const-nearby-item" data-const-detail="${escapeHtml(m.imdb_id)}">
           <div class="const-nearby-poster">
-            ${renderPosterImageOrFallback(m, { variant: "thumb" })}
+            ${renderPosterImageOrFallback(m, { variant: "thumb", loading: "eager" })}
           </div>
           <div class="const-nearby-main">
             <div class="const-nearby-title-row">
@@ -5264,7 +5272,35 @@ function drawConstellationCanvas() {
     ctx.fillRect(bx, by, 1.1, 1.1);
   }
 
-  // 4. 3x2 空間グリッドの星雲グラデーション & 透かしエリア名ラベル
+  // 4. 3x2 空間グリッドの星雲グラデーション & 透かしエリア名ラベル（凡例・上下左右端との重なり/見切れ防止）
+  const stageEl = document.getElementById("constellation-stage");
+  const legendEl = stageEl?.querySelector(".constellation-legend-overlay");
+  let legendSafeBottom = 54;
+  let legendSafeRight = Math.min(width * 0.62, 430);
+  if (stageEl && legendEl) {
+    const sRect = stageEl.getBoundingClientRect();
+    const lRect = legendEl.getBoundingClientRect();
+    if (lRect.width > 0 && lRect.height > 0 && sRect.width > 0) {
+      legendSafeBottom = Math.max(48, lRect.bottom - sRect.top + 16);
+      legendSafeRight = Math.max(180, lRect.right - sRect.left + 16);
+    }
+  }
+  const safeLeftMargin = 20;
+  const safeRightMargin = 20;
+  const safeTopMargin = 24;
+  const safeBottomMargin = 46;
+  const tooltipEl = stageEl?.querySelector("#constellation-tooltip");
+  let tooltipSafeTop = height - safeBottomMargin;
+  let tooltipSafeRight = 0;
+  if (stageEl && tooltipEl && !tooltipEl.classList.contains("hidden")) {
+    const sRect = stageEl.getBoundingClientRect();
+    const tRect = tooltipEl.getBoundingClientRect();
+    if (tRect.width > 0 && tRect.height > 0 && sRect.width > 0) {
+      tooltipSafeTop = Math.min(tooltipSafeTop, Math.max(height * 0.45, tRect.top - sRect.top - 14));
+      tooltipSafeRight = Math.max(0, tRect.right - sRect.left + 16);
+    }
+  }
+
   const areas = state.constellation.gridAreas || [];
   for (const area of areas) {
     const centerPt = projectMapCoordToScreen(area.centerX, area.centerY, width, height);
@@ -5283,13 +5319,40 @@ function drawConstellationCanvas() {
     ctx.arc(centerPt.x, centerPt.y, nebR, 0, Math.PI * 2);
     ctx.fill();
 
-    if (area.label && centerPt.x > -80 && centerPt.x < width + 80 && centerPt.y > -40 && centerPt.y < height + 40) {
+    if (area.label && centerPt.x > -140 && centerPt.x < width + 140 && centerPt.y > -80 && centerPt.y < height + 80) {
       ctx.save();
       ctx.font = "700 12px 'Noto Sans JP', sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillStyle = "rgba(186, 214, 255, 0.16)";
-      ctx.fillText(area.label, centerPt.x, centerPt.y);
+      const labelWidth = ctx.measureText(area.label).width;
+      const pos = typeof V7.computeNebulaAreaLabelPosition === "function"
+        ? V7.computeNebulaAreaLabelPosition(centerPt.x, centerPt.y, labelWidth, width, height, {
+            safeLeft: safeLeftMargin,
+            safeRight: safeRightMargin,
+            safeTop: safeTopMargin,
+            safeBottom: safeBottomMargin,
+            legendRight: area.row === 0 ? legendSafeRight : 0,
+            legendBottom: area.row === 0 ? legendSafeBottom : 0,
+            tooltipRight: area.row === 1 ? tooltipSafeRight : 0,
+            tooltipTop: area.row === 1 ? tooltipSafeTop : height,
+          })
+        : (() => {
+            const halfW = labelWidth / 2;
+            const minX = Math.min(width * 0.5, safeLeftMargin + halfW);
+            const maxX = Math.max(minX, width - safeRightMargin - halfW);
+            const x = Math.max(minX, Math.min(maxX, centerPt.x));
+            const minYBase = area.row === 0 && x - halfW < legendSafeRight
+              ? Math.max(safeTopMargin, legendSafeBottom)
+              : safeTopMargin;
+            const maxYBase = area.row === 1 && tooltipSafeRight > 0 && x - halfW < tooltipSafeRight
+              ? Math.max(minYBase, tooltipSafeTop)
+              : Math.max(minYBase, height - safeBottomMargin);
+            const y = Math.max(minYBase, Math.min(maxYBase, centerPt.y));
+            return { x, y };
+          })();
+
+      ctx.fillStyle = "rgba(186, 214, 255, 0.18)";
+      ctx.fillText(area.label, pos.x, pos.y);
       ctx.restore();
     }
   }
