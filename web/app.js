@@ -386,11 +386,16 @@ const state = {
     panX: 0,
     panY: 0,
     mySubsOnly: false,
+    highlight85Only: false,
     hoveredId: null,
     selectedId: null,
     stars: [],
+    gridAreas: [],
+    nearbyPicks: [],
     missingCount: 0,
     eventsBound: false,
+    animFrameId: null,
+    initializedOrigin: false,
   },
 };
 
@@ -2360,7 +2365,7 @@ function normalizeSearchText(str) {
   return String(str ?? "")
     .normalize("NFKC")
     .toLowerCase()
-    .replace(/[・･·\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~：]+/g, "");
+    .replace(/[・･·\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~：'"’‘“”＝=]+/g, "");
 }
 
 function getFilteredMovies() {
@@ -2447,19 +2452,24 @@ function getFilteredMovies() {
     }
 
     if (normalizedQuery) {
-      const haystack = normalizeSearchText(
-        [
-          m.title_ja,
-          m.title_en,
-          m.original_title,
-          m.director,
-          m.ai_catchcopy,
-          getMovieCountryString(m),
-          ...(m.genres || []),
-          ...(m.mood_tags || []),
-        ].join(" ")
-      );
-      if (!haystack.includes(normalizedQuery)) return false;
+      const countryStr = getMovieCountryString(m);
+      if (typeof V7.matchesMovieSearchQuery === "function") {
+        if (!V7.matchesMovieSearchQuery(m, rawQuery, countryStr)) return false;
+      } else {
+        const haystack = normalizeSearchText(
+          [
+            m.title_ja,
+            m.title_en,
+            m.original_title,
+            m.director,
+            m.ai_catchcopy,
+            countryStr,
+            ...(m.genres || []),
+            ...(m.mood_tags || []),
+          ].join(" ")
+        );
+        if (!haystack.includes(normalizedQuery)) return false;
+      }
     }
     return true;
   });
@@ -4804,15 +4814,14 @@ function bindEvents() {
     state.constellation.mySubsOnly = checked;
     renderConstellationView();
   });
+  document.getElementById("constellation-highlight-85")?.addEventListener("change", (e) => {
+    state.constellation.highlight85Only = Boolean(e.target.checked);
+    renderConstellationView();
+  });
   document.getElementById("constellation-zoom-in")?.addEventListener("click", () => zoomConstellationBy(1.32));
   document.getElementById("constellation-zoom-out")?.addEventListener("click", () => zoomConstellationBy(1 / 1.32));
   document.getElementById("constellation-zoom-reset")?.addEventListener("click", () => {
-    state.constellation.zoom = 1;
-    state.constellation.panX = 0;
-    state.constellation.panY = 0;
-    state.constellation.selectedId = null;
-    updateConstellationTooltip(null);
-    drawConstellationCanvas();
+    animateConstellationViewport(1, 0, 0);
   });
 
   document.getElementById("auth-btn").addEventListener("click", async () => {
@@ -4840,22 +4849,34 @@ function bindEvents() {
 }
 
 /* ============================================================================
-   🌌 v7: 映画星座マップ（HTML5 Canvas + ズーム・パン・ツールチップ）
+   🌌 v7+: 映画星座マップ（夜空スターフィールド + 3x2星雲圏 + 連鎖ディスカバリー）
    ============================================================================ */
 
-function buildConstellationFilteredIdSet() {
+function buildConstellationMySubIdSet() {
+  if (!state.mySubscriptions || state.mySubscriptions.length === 0) {
+    return new Set();
+  }
+  const mySubsLower = state.mySubscriptions.map((s) => s.toLowerCase());
+  const matchedSet = new Set();
+  for (const m of state.movies) {
+    const flatrate = m.jp_providers?.flatrate || [];
+    if (flatrate.some((p) => mySubsLower.some((sub) => String(p || "").toLowerCase().includes(sub)))) {
+      matchedSet.add(m.imdb_id);
+    }
+  }
+  return matchedSet;
+}
+
+function buildConstellationFilteredIdSet(mySubIdSet = null) {
   const baseList = getFilteredMovies();
   const baseSet = new Set(baseList.map((m) => m.imdb_id));
   if (!state.constellation.mySubsOnly || state.mySubscriptions.length === 0) {
     return baseSet;
   }
-  const mySubsLower = state.mySubscriptions.map((s) => s.toLowerCase());
+  const subSet = mySubIdSet || buildConstellationMySubIdSet();
   const narrowed = new Set();
-  for (const m of baseList) {
-    const flatrate = m.jp_providers?.flatrate || [];
-    if (flatrate.some((p) => mySubsLower.some((sub) => String(p || "").toLowerCase().includes(sub)))) {
-      narrowed.add(m.imdb_id);
-    }
+  for (const id of baseSet) {
+    if (subSet.has(id)) narrowed.add(id);
   }
   return narrowed;
 }
@@ -4875,28 +4896,93 @@ function getConstellationCanvasMetrics() {
   return { canvas, width, height, dpr };
 }
 
-function projectStarToScreen(star, width, height) {
-  const c = state.constellation;
-  const padX = 24;
-  const padY = 24;
+function projectMapCoordToBase(mapX, mapY, width, height) {
+  const padX = 28;
+  const padY = 28;
   const usableW = Math.max(40, width - padX * 2);
   const usableH = Math.max(40, height - padY * 2);
-  const normX = (star.mapX - 5) / 90;
-  const normY = (star.mapY - 5) / 90;
-  const baseX = padX + normX * usableW;
-  const baseY = padY + normY * usableH;
+  const normX = (mapX - 5) / 90;
+  const normY = (mapY - 5) / 90;
+  return {
+    x: padX + normX * usableW,
+    y: padY + normY * usableH,
+  };
+}
+
+function projectMapCoordToScreen(mapX, mapY, width, height) {
+  const c = state.constellation;
+  const base = projectMapCoordToBase(mapX, mapY, width, height);
   const cx = width / 2;
   const cy = height / 2;
   return {
-    x: cx + (baseX - cx) * c.zoom + c.panX,
-    y: cy + (baseY - cy) * c.zoom + c.panY,
+    x: cx + (base.x - cx) * c.zoom + c.panX,
+    y: cy + (base.y - cy) * c.zoom + c.panY,
   };
+}
+
+function projectStarToScreen(star, width, height) {
+  return projectMapCoordToScreen(star.mapX, star.mapY, width, height);
+}
+
+function animateConstellationViewport(targetZoom, targetPanX, targetPanY, durationMs = 420) {
+  const c = state.constellation;
+  if (c.animFrameId != null) {
+    cancelAnimationFrame(c.animFrameId);
+    c.animFrameId = null;
+  }
+  const startZoom = c.zoom;
+  const startPanX = c.panX;
+  const startPanY = c.panY;
+  const startTime = performance.now();
+
+  const easeOutCubic = (t) => 1 - Math.pow(1 - t, 3);
+
+  const step = (now) => {
+    const progress = Math.min(1, (now - startTime) / Math.max(1, durationMs));
+    const eased = easeOutCubic(progress);
+    c.zoom = startZoom + (targetZoom - startZoom) * eased;
+    c.panX = startPanX + (targetPanX - startPanX) * eased;
+    c.panY = startPanY + (targetPanY - startPanY) * eased;
+    drawConstellationCanvas();
+    if (progress < 1) {
+      c.animFrameId = requestAnimationFrame(step);
+    } else {
+      c.animFrameId = null;
+    }
+  };
+
+  c.animFrameId = requestAnimationFrame(step);
+}
+
+function focusConstellationOnStar(star, { targetZoom = null, animate = true } = {}) {
+  if (!star) return;
+  const metrics = getConstellationCanvasMetrics();
+  if (!metrics) return;
+  const { width, height } = metrics;
+  const base = projectMapCoordToBase(star.mapX, star.mapY, width, height);
+  const cx = width / 2;
+  const cy = height / 2;
+  const nextZoom = Math.max(0.8, Math.min(6.0, targetZoom != null ? targetZoom : Math.max(state.constellation.zoom, 2.15)));
+  const nextPanX = -(base.x - cx) * nextZoom;
+  const nextPanY = -(base.y - cy) * nextZoom;
+  if (animate) {
+    animateConstellationViewport(nextZoom, nextPanX, nextPanY, 440);
+  } else {
+    state.constellation.zoom = nextZoom;
+    state.constellation.panX = nextPanX;
+    state.constellation.panY = nextPanY;
+    drawConstellationCanvas();
+  }
 }
 
 function zoomConstellationBy(factor, anchorX = null, anchorY = null) {
   const metrics = getConstellationCanvasMetrics();
   if (!metrics) return;
   const c = state.constellation;
+  if (c.animFrameId != null) {
+    cancelAnimationFrame(c.animFrameId);
+    c.animFrameId = null;
+  }
   const oldZoom = c.zoom;
   const nextZoom = Math.max(0.7, Math.min(8.0, oldZoom * factor));
   if (Math.abs(nextZoom - oldZoom) < 1e-4) return;
@@ -4943,6 +5029,168 @@ function updateConstellationTooltip(star) {
   el.classList.remove("hidden");
 }
 
+function refreshConstellationDiscoveryAndNearby() {
+  const stars = state.constellation.stars || [];
+  const originStar = state.constellation.selectedId
+    ? stars.find((s) => s.imdb_id === state.constellation.selectedId) || null
+    : null;
+
+  const filteredSet = buildConstellationFilteredIdSet();
+  const hasFilterConstraints =
+    state.constellation.mySubsOnly ||
+    (filteredSet && filteredSet.size < state.movies.length);
+  const nearbyAllowedSet = hasFilterConstraints ? filteredSet : null;
+
+  let nearbyPicks = [];
+  if (originStar && originStar.movie && typeof V7.selectConstellationNearbyUnwatched === "function") {
+    nearbyPicks = V7.selectConstellationNearbyUnwatched(originStar.movie, state.movies, state.watchMap, {
+      limit: 5,
+      allowedIdSet: nearbyAllowedSet,
+    });
+    if (nearbyPicks.length < 5 && nearbyAllowedSet) {
+      const relaxed = V7.selectConstellationNearbyUnwatched(originStar.movie, state.movies, state.watchMap, {
+        limit: 5,
+        allowedIdSet: null,
+      });
+      const existing = new Set(nearbyPicks.map((p) => p.movie.imdb_id));
+      for (const item of relaxed) {
+        if (nearbyPicks.length >= 5) break;
+        if (!existing.has(item.movie.imdb_id)) {
+          nearbyPicks.push(item);
+          existing.add(item.movie.imdb_id);
+        }
+      }
+    }
+  }
+  state.constellation.nearbyPicks = nearbyPicks;
+
+  renderConstellationJumpChips();
+  renderConstellationDiscoveryPanel(originStar, nearbyPicks);
+}
+
+function selectConstellationOrigin(imdbId, { focus = true, animate = true } = {}) {
+  const star = (state.constellation.stars || []).find((s) => s.imdb_id === imdbId) || null;
+  if (!star) return;
+  state.constellation.selectedId = star.imdb_id;
+  state.constellation.initializedOrigin = true;
+  refreshConstellationDiscoveryAndNearby();
+  updateConstellationTooltip(star);
+  if (focus) {
+    focusConstellationOnStar(star, { animate });
+  } else {
+    drawConstellationCanvas();
+  }
+}
+
+function renderConstellationJumpChips() {
+  const container = document.getElementById("constellation-jump-chips");
+  if (!container) return;
+  const stars = state.constellation.stars || [];
+  const chips = typeof V7.getConstellationOriginChips === "function"
+    ? V7.getConstellationOriginChips(stars, state.watchMap, 8)
+    : [];
+
+  if (chips.length === 0) {
+    container.innerHTML = `<span class="const-jump-chip-empty">星をタップして探索開始</span>`;
+    return;
+  }
+
+  container.innerHTML = chips
+    .map((s) => {
+      const m = s.movie;
+      const isActive = state.constellation.selectedId === s.imdb_id;
+      const rankLabel = s.personalRank != null ? `#${s.personalRank}` : s.rating === 5 ? "★5" : "注目";
+      return `
+        <button type="button" class="const-jump-chip ${isActive ? "is-active" : ""}" data-const-jump="${escapeHtml(s.imdb_id)}" role="listitem" title="${escapeHtml(m.title_ja)} (${m.release_year})">
+          <span class="const-jump-chip-rank">${escapeHtml(rankLabel)}</span>
+          <span>${escapeHtml(m.title_ja)}</span>
+        </button>
+      `;
+    })
+    .join("");
+}
+
+function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
+  const originEl = document.getElementById("constellation-origin-card");
+  const nearbyEl = document.getElementById("constellation-nearby-list");
+  if (!originEl || !nearbyEl) return;
+
+  if (!originStar || !originStar.movie) {
+    originEl.innerHTML = `<div class="const-origin-empty">夜空の星または上の「★5 周辺ジャンプ」から映画を選ぶと、すぐ隣にある未視聴の激似おすすめ5本と星座ラインが表示されます。</div>`;
+    nearbyEl.innerHTML = `<div class="const-nearby-empty">起点となる星を選択してください</div>`;
+    return;
+  }
+
+  const om = originStar.movie;
+  const originRankBadge = originStar.personalRank != null
+    ? `<span class="badge badge-personal-rank">🏆 ${originStar.personalRank}位</span>`
+    : originStar.rating != null
+      ? `<span class="badge badge-status">★${originStar.rating}</span>`
+      : `<span class="metric-chip metric-match">マッチ ${originStar.matchScore}%</span>`;
+
+  originEl.innerHTML = `
+    <div class="const-origin-poster">
+      ${renderPosterImageOrFallback(om, { variant: "thumb" })}
+    </div>
+    <div class="const-origin-info">
+      <div class="const-origin-eyebrow">起点の星</div>
+      <h3 class="const-origin-title">${escapeHtml(om.title_ja)}</h3>
+      <div class="const-origin-meta">
+        <span>${om.release_year}年</span>
+        ${originRankBadge}
+      </div>
+    </div>
+    <div class="const-origin-actions">
+      <button type="button" class="btn btn-secondary btn-sm" data-const-detail="${escapeHtml(om.imdb_id)}">詳細</button>
+    </div>
+  `;
+
+  if (!nearbyPicks || nearbyPicks.length === 0) {
+    nearbyEl.innerHTML = `<div class="const-nearby-empty">近傍に未視聴の候補が見つかりませんでした。</div>`;
+    attachPosterErrorHandlers(originEl);
+    return;
+  }
+
+  const starById = new Map((state.constellation.stars || []).map((s) => [s.imdb_id, s]));
+  const userSignals = buildUserPreferenceSignals();
+
+  nearbyEl.innerHTML = nearbyPicks
+    .map((item) => {
+      const m = item.movie;
+      const star = starById.get(m.imdb_id);
+      const matchScore = star ? star.matchScore : computeMatchScore(m, state.tasteProfile, userSignals);
+      const flatrate = (m.jp_providers?.flatrate || []).slice(0, 2);
+      const catchText = m.ai_catchcopy ? String(m.ai_catchcopy).trim() : "";
+      const flatrateHtml = flatrate.length > 0
+        ? flatrate.map((p) => `<span class="badge badge-flatrate">${escapeHtml(p)}</span>`).join("")
+        : "";
+
+      return `
+        <article class="const-nearby-item" data-const-detail="${escapeHtml(m.imdb_id)}">
+          <div class="const-nearby-poster">
+            ${renderPosterImageOrFallback(m, { variant: "thumb" })}
+          </div>
+          <div class="const-nearby-main">
+            <div class="const-nearby-title-row">
+              <span class="const-nearby-name">${escapeHtml(m.title_ja)}</span>
+              <span class="const-nearby-year">(${m.release_year})</span>
+            </div>
+            ${catchText ? `<div class="const-nearby-catch">${escapeHtml(catchText)}</div>` : ""}
+            <div class="const-nearby-badges">
+              <span class="metric-chip metric-match">マッチ ${matchScore}%</span>
+              ${flatrateHtml}
+            </div>
+          </div>
+          <button type="button" class="const-nearby-chain-btn" data-const-chain="${escapeHtml(m.imdb_id)}" title="この映画を起点にしてさらに隣を探索">🎯</button>
+        </article>
+      `;
+    })
+    .join("");
+
+  attachPosterErrorHandlers(originEl);
+  attachPosterErrorHandlers(nearbyEl);
+}
+
 function findStarAtCanvasPoint(px, py) {
   const metrics = getConstellationCanvasMetrics();
   if (!metrics) return null;
@@ -4972,20 +5220,78 @@ function drawConstellationCanvas() {
   ctx.scale(dpr, dpr);
   ctx.clearRect(0, 0, width, height);
 
-  // 背景星雲グラデーション & 微細背景星
-  const grad = ctx.createRadialGradient(width * 0.5, height * 0.45, 10, width * 0.5, height * 0.5, Math.max(width, height) * 0.72);
-  grad.addColorStop(0, "rgba(22, 33, 62, 0.52)");
-  grad.addColorStop(0.55, "rgba(9, 13, 26, 0.85)");
-  grad.addColorStop(1, "rgba(3, 5, 10, 0.98)");
-  ctx.fillStyle = grad;
+  // 1. 夜空の深い放射グラデーション (#080d1a -> #03050a)
+  const bgGrad = ctx.createRadialGradient(
+    width * 0.5,
+    height * 0.45,
+    12,
+    width * 0.5,
+    height * 0.5,
+    Math.max(width, height) * 0.78
+  );
+  bgGrad.addColorStop(0, "#080d1a");
+  bgGrad.addColorStop(1, "#03050a");
+  ctx.fillStyle = bgGrad;
   ctx.fillRect(0, 0, width, height);
 
-  for (let i = 0; i < 60; i += 1) {
+  // 2. 繊細な同心円＆方位の天体グリッド
+  const gridCenterX = width * 0.5 + state.constellation.panX * 0.12;
+  const gridCenterY = height * 0.5 + state.constellation.panY * 0.12;
+  const maxGridR = Math.hypot(width, height) * 0.55;
+  ctx.save();
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.055)";
+  ctx.lineWidth = 1;
+  for (const frac of [0.24, 0.48, 0.72, 0.96]) {
+    ctx.beginPath();
+    ctx.arc(gridCenterX, gridCenterY, maxGridR * frac, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  ctx.setLineDash([4, 6]);
+  ctx.beginPath();
+  ctx.moveTo(gridCenterX - maxGridR, gridCenterY);
+  ctx.lineTo(gridCenterX + maxGridR, gridCenterY);
+  ctx.moveTo(gridCenterX, gridCenterY - maxGridR);
+  ctx.lineTo(gridCenterX, gridCenterY + maxGridR);
+  ctx.stroke();
+  ctx.restore();
+
+  // 3. 微細背景スターダスト
+  for (let i = 0; i < 64; i += 1) {
     const bx = ((i * 197 + 31) % 997) / 997 * width;
     const by = ((i * 313 + 73) % 991) / 991 * height;
-    const alpha = 0.08 + (i % 5) * 0.04;
-    ctx.fillStyle = `rgba(226, 232, 240, ${alpha})`;
-    ctx.fillRect(bx, by, 1.3, 1.3);
+    const alpha = 0.06 + (i % 5) * 0.03;
+    ctx.fillStyle = `rgba(186, 214, 255, ${alpha})`;
+    ctx.fillRect(bx, by, 1.1, 1.1);
+  }
+
+  // 4. 3x2 空間グリッドの星雲グラデーション & 透かしエリア名ラベル
+  const areas = state.constellation.gridAreas || [];
+  for (const area of areas) {
+    const centerPt = projectMapCoordToScreen(area.centerX, area.centerY, width, height);
+    const tl = projectMapCoordToScreen(area.xMin, area.yMin, width, height);
+    const br = projectMapCoordToScreen(area.xMax, area.yMax, width, height);
+    const cellW = Math.abs(br.x - tl.x);
+    const cellH = Math.abs(br.y - tl.y);
+    const nebR = Math.max(85, Math.min(cellW, cellH) * 0.68);
+
+    const nebGrad = ctx.createRadialGradient(centerPt.x, centerPt.y, 4, centerPt.x, centerPt.y, nebR);
+    nebGrad.addColorStop(0, `rgba(${area.nebulaRgb}, 0.09)`);
+    nebGrad.addColorStop(0.55, `rgba(${area.nebulaRgb}, 0.035)`);
+    nebGrad.addColorStop(1, `rgba(${area.nebulaRgb}, 0)`);
+    ctx.fillStyle = nebGrad;
+    ctx.beginPath();
+    ctx.arc(centerPt.x, centerPt.y, nebR, 0, Math.PI * 2);
+    ctx.fill();
+
+    if (area.label && centerPt.x > -80 && centerPt.x < width + 80 && centerPt.y > -40 && centerPt.y < height + 40) {
+      ctx.save();
+      ctx.font = "700 12px 'Noto Sans JP', sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillStyle = "rgba(186, 214, 255, 0.16)";
+      ctx.fillText(area.label, centerPt.x, centerPt.y);
+      ctx.restore();
+    }
   }
 
   const stars = state.constellation.stars || [];
@@ -4998,7 +5304,7 @@ function drawConstellationCanvas() {
     return;
   }
 
-  const zoomScale = Math.min(1.65, 0.82 + 0.25 * state.constellation.zoom);
+  const zoomScale = Math.min(1.55, 0.85 + 0.2 * state.constellation.zoom);
   const drawOrder = {
     unwatched_dim: 0,
     watched: 1,
@@ -5008,102 +5314,188 @@ function drawConstellationCanvas() {
   };
   const sorted = [...stars].sort((a, b) => (drawOrder[a.category] || 0) - (drawOrder[b.category] || 0));
 
-  // ★5の星同士やアクティブ星へのほのかな星座線（選択/ホバー時）
   const activeId = state.constellation.selectedId || state.constellation.hoveredId;
-  if (activeId) {
-    const activeStar = stars.find((s) => s.imdb_id === activeId);
-    if (activeStar) {
-      const p1 = projectStarToScreen(activeStar, width, height);
-      const simSet = new Set(Array.isArray(activeStar.movie.similar_ids) ? activeStar.movie.similar_ids : []);
+  const activeStar = activeId ? stars.find((s) => s.imdb_id === activeId) || null : null;
+
+  const connectedIdSet = new Set();
+  if (state.constellation.selectedId && Array.isArray(state.constellation.nearbyPicks)) {
+    for (const item of state.constellation.nearbyPicks) {
+      if (item?.movie?.imdb_id) connectedIdSet.add(item.movie.imdb_id);
+    }
+  } else if (activeStar && Array.isArray(activeStar.movie?.similar_ids)) {
+    for (const id of activeStar.movie.similar_ids.slice(0, 5)) {
+      connectedIdSet.add(id);
+    }
+  }
+
+  // 5. 起点と近傍5本の輝く星座ライン
+  if (activeStar) {
+    const p1 = projectStarToScreen(activeStar, width, height);
+    for (const other of stars) {
+      if (!connectedIdSet.has(other.imdb_id)) continue;
+      const p2 = projectStarToScreen(other, width, height);
       ctx.save();
-      ctx.strokeStyle = "rgba(34, 211, 238, 0.35)";
-      ctx.lineWidth = 1;
-      for (const other of stars) {
-        if (simSet.has(other.imdb_id)) {
-          const p2 = projectStarToScreen(other, width, height);
-          ctx.beginPath();
-          ctx.moveTo(p1.x, p1.y);
-          ctx.lineTo(p2.x, p2.y);
-          ctx.stroke();
-        }
-      }
+      ctx.shadowColor = "rgba(56, 189, 248, 0.7)";
+      ctx.shadowBlur = 8;
+      const lineGrad = ctx.createLinearGradient(p1.x, p1.y, p2.x, p2.y);
+      lineGrad.addColorStop(0, "rgba(245, 196, 81, 0.78)");
+      lineGrad.addColorStop(1, "rgba(56, 189, 248, 0.65)");
+      ctx.strokeStyle = lineGrad;
+      ctx.lineWidth = 1.6;
+      ctx.beginPath();
+      ctx.moveTo(p1.x, p1.y);
+      ctx.lineTo(p2.x, p2.y);
+      ctx.stroke();
       ctx.restore();
     }
   }
 
+  // 6. 星の描画
+  const highlight85Only = Boolean(state.constellation.highlight85Only);
+  const mySubsOnly = Boolean(state.constellation.mySubsOnly);
   const screenPts = new Map();
+
   for (const s of sorted) {
     const pos = projectStarToScreen(s, width, height);
     screenPts.set(s.imdb_id, pos);
     if (pos.x < -30 || pos.x > width + 30 || pos.y < -30 || pos.y > height + 30) continue;
 
-    const r = s.baseRadius * zoomScale;
-    const isHighlighted = s.imdb_id === activeId;
+    const isOrigin = s.imdb_id === activeId;
+    const isNeighbor = connectedIdSet.has(s.imdb_id);
+    const is85Unwatched = !s.isWatched && !s.isWatchlist && s.matchScore >= 85;
+    let dimMultiplier = 1.0;
+
+    if (highlight85Only && !isOrigin && !isNeighbor) {
+      if (!is85Unwatched) {
+        dimMultiplier = s.category === "rating5" ? 0.35 : 0.22;
+      }
+    } else if (mySubsOnly && !s.isMatchesFilter && !isOrigin && !isNeighbor && s.category !== "rating5") {
+      dimMultiplier = 0.3;
+    }
+
+    const r = s.baseRadius * (s.category === "unwatched_dim" ? Math.min(1.2, zoomScale) : zoomScale);
 
     ctx.save();
+    ctx.globalAlpha = dimMultiplier;
+
     if (s.category === "rating5") {
-      ctx.shadowColor = "rgba(251, 191, 36, 0.9)";
-      ctx.shadowBlur = isHighlighted ? 20 : 14;
-      ctx.fillStyle = "#fbbf24";
+      // 暖かいゴールド + ソフトハロー (r 5.0-6.2px)
+      const haloR = r * 2.4;
+      const haloGrad = ctx.createRadialGradient(pos.x, pos.y, r * 0.3, pos.x, pos.y, haloR);
+      haloGrad.addColorStop(0, "rgba(245, 196, 81, 0.42)");
+      haloGrad.addColorStop(1, "rgba(245, 196, 81, 0)");
+      ctx.fillStyle = haloGrad;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, haloR, 0, Math.PI * 2);
+      ctx.fill();
+
+      ctx.shadowColor = "rgba(245, 196, 81, 0.85)";
+      ctx.shadowBlur = isOrigin ? 18 : 11;
+      ctx.fillStyle = "#f5c451";
     } else if (s.category === "watchlist") {
-      ctx.shadowColor = "rgba(34, 211, 238, 0.85)";
-      ctx.shadowBlur = isHighlighted ? 16 : 11;
-      ctx.fillStyle = "#22d3ee";
+      // 小さなシアンの輝き (#38bdf8)
+      ctx.shadowColor = "rgba(56, 189, 248, 0.85)";
+      ctx.shadowBlur = isOrigin || isNeighbor ? 14 : 9;
+      ctx.fillStyle = "#38bdf8";
     } else if (s.category === "watched") {
-      ctx.shadowColor = "rgba(203, 213, 225, 0.35)";
-      ctx.shadowBlur = 4;
-      ctx.fillStyle = "rgba(203, 213, 225, 0.72)";
+      // 既見★4以下: 落ち着いたグレーブルー (r 1.8px)
+      ctx.fillStyle = "rgba(125, 145, 175, 0.58)";
     } else if (s.category === "unwatched_bright") {
-      ctx.shadowColor = "rgba(52, 211, 153, 0.65)";
-      ctx.shadowBlur = isHighlighted ? 14 : 8;
-      ctx.fillStyle = "#34d399";
+      // 未視聴有望 (match>=85% or マイサブスク一致): 明るいシアンホワイト (r 2.8-3.4px)
+      ctx.shadowColor = "rgba(125, 211, 252, 0.72)";
+      ctx.shadowBlur = isNeighbor || isOrigin ? 12 : 7;
+      ctx.fillStyle = "#e0f2fe";
     } else {
-      ctx.fillStyle = "rgba(100, 116, 139, 0.34)";
+      // 通常未視聴: 淡い青白スターダスト (r 1.4-2.2px, alpha 0.25-0.42)
+      ctx.fillStyle = `rgba(186, 214, 255, ${s.stardustAlpha || 0.32})`;
     }
 
     ctx.beginPath();
-    ctx.arc(pos.x, pos.y, isHighlighted ? r + 2 : r, 0, Math.PI * 2);
+    ctx.arc(pos.x, pos.y, isOrigin ? r + 1.8 : isNeighbor ? Math.max(r, 3.6) : r, 0, Math.PI * 2);
     ctx.fill();
 
-    if (isHighlighted) {
+    if (isOrigin) {
+      ctx.globalAlpha = 1;
       ctx.strokeStyle = "#ffffff";
       ctx.lineWidth = 1.6;
       ctx.beginPath();
       ctx.arc(pos.x, pos.y, r + 5, 0, Math.PI * 2);
       ctx.stroke();
+    } else if (isNeighbor) {
+      ctx.globalAlpha = 1;
+      ctx.strokeStyle = "rgba(56, 189, 248, 0.9)";
+      ctx.lineWidth = 1.3;
+      ctx.beginPath();
+      ctx.arc(pos.x, pos.y, Math.max(r, 3.6) + 3.5, 0, Math.PI * 2);
+      ctx.stroke();
     }
     ctx.restore();
   }
 
-  // ★5上位タイトルなどを重ねずにラベル表示
-  const labelCandidates = stars
-    .filter((s) => s.category === "rating5" || (state.constellation.zoom >= 1.6 && s.category === "watchlist") || (state.constellation.zoom >= 2.2 && s.category === "unwatched_bright"))
+  // 7. ラベル重なり回避: 選択星 + 接続近傍星 + 上位ランク8-10本のみ表示
+  const labelCandidates = [];
+  const seenLabelIds = new Set();
+  const pushCandidate = (star, force = false) => {
+    if (!star || seenLabelIds.has(star.imdb_id)) return;
+    seenLabelIds.add(star.imdb_id);
+    labelCandidates.push({ star, force });
+  };
+
+  if (activeStar) pushCandidate(activeStar, true);
+  for (const s of stars) {
+    if (connectedIdSet.has(s.imdb_id)) pushCandidate(s, true);
+  }
+  const topRanked = [...stars]
+    .filter((s) => s.category === "rating5" || s.personalRank != null)
     .sort((a, b) => b.labelPriority - a.labelPriority)
-    .slice(0, state.constellation.zoom >= 2.0 ? 22 : 12);
+    .slice(0, 9);
+  for (const s of topRanked) pushCandidate(s, false);
 
   const placedBoxes = [];
   ctx.font = "600 11px 'Noto Sans JP', sans-serif";
   ctx.textAlign = "left";
   ctx.textBaseline = "middle";
 
-  for (const s of labelCandidates) {
+  for (const { star: s, force } of labelCandidates) {
     const pos = screenPts.get(s.imdb_id);
-    if (!pos || pos.x < 10 || pos.x > width - 40 || pos.y < 14 || pos.y > height - 14) continue;
-    const title = String(s.movie.title_ja || "").slice(0, 16);
-    const tx = pos.x + s.baseRadius * zoomScale + 5;
+    if (!pos || pos.x < 8 || pos.x > width - 36 || pos.y < 14 || pos.y > height - 14) continue;
+    const title = String(s.movie.title_ja || "").slice(0, 15);
+    const tx = pos.x + s.baseRadius * zoomScale + 6;
     const ty = pos.y;
     const tw = ctx.measureText(title).width;
-    const box = { x1: tx - 2, y1: ty - 8, x2: tx + tw + 4, y2: ty + 8 };
+    const clampedTx = tx + tw + 8 > width ? Math.max(8, pos.x - s.baseRadius * zoomScale - 6 - tw) : tx;
+    const box = { x1: clampedTx - 3, y1: ty - 8, x2: clampedTx + tw + 5, y2: ty + 8 };
     const overlaps = placedBoxes.some(
       (b) => !(box.x2 < b.x1 || box.x1 > b.x2 || box.y2 < b.y1 || box.y1 > b.y2)
     );
-    if (overlaps) continue;
+    if (overlaps && !force) continue;
+    if (overlaps && force) {
+      // 選択星・接続星のみ重複が避けられない場合も上方向シフトを試す
+      const shiftedBox = { x1: box.x1, y1: box.y1 - 16, x2: box.x2, y2: box.y2 - 16 };
+      const stillOverlaps = placedBoxes.some(
+        (b) => !(shiftedBox.x2 < b.x1 || shiftedBox.x1 > b.x2 || shiftedBox.y2 < b.y1 || shiftedBox.y1 > b.y2)
+      );
+      if (stillOverlaps) continue;
+      placedBoxes.push(shiftedBox);
+      ctx.fillStyle = "rgba(3, 5, 10, 0.78)";
+      ctx.fillRect(shiftedBox.x1, shiftedBox.y1, shiftedBox.x2 - shiftedBox.x1, shiftedBox.y2 - shiftedBox.y1);
+      ctx.fillStyle = s.imdb_id === activeId ? "#fef3c7" : connectedIdSet.has(s.imdb_id) ? "#bae6fd" : "#e2e8f0";
+      ctx.fillText(title, clampedTx, ty - 16);
+      continue;
+    }
     placedBoxes.push(box);
 
-    ctx.fillStyle = "rgba(5, 8, 16, 0.72)";
+    ctx.fillStyle = "rgba(3, 5, 10, 0.78)";
     ctx.fillRect(box.x1, box.y1, box.x2 - box.x1, box.y2 - box.y1);
-    ctx.fillStyle = s.category === "rating5" ? "#fde68a" : "#e2e8f0";
-    ctx.fillText(title, tx, ty);
+    ctx.fillStyle =
+      s.imdb_id === activeId
+        ? "#fef3c7"
+        : connectedIdSet.has(s.imdb_id)
+          ? "#bae6fd"
+          : s.category === "rating5"
+            ? "#fde68a"
+            : "#e2e8f0";
+    ctx.fillText(title, clampedTx, ty);
   }
 
   ctx.restore();
@@ -5113,6 +5505,8 @@ function bindConstellationCanvasEvents() {
   if (state.constellation.eventsBound) return;
   const canvas = document.getElementById("constellation-canvas");
   const tooltip = document.getElementById("constellation-tooltip");
+  const jumpChips = document.getElementById("constellation-jump-chips");
+  const discoveryPanel = document.getElementById("constellation-discovery-panel");
   if (!canvas) return;
   state.constellation.eventsBound = true;
 
@@ -5129,6 +5523,10 @@ function bindConstellationCanvasEvents() {
 
   canvas.addEventListener("pointerdown", (e) => {
     if (e.pointerType === "mouse" && e.button !== 0) return;
+    if (state.constellation.animFrameId != null) {
+      cancelAnimationFrame(state.constellation.animFrameId);
+      state.constellation.animFrameId = null;
+    }
     dragging = true;
     dragMoved = false;
     lastX = e.clientX;
@@ -5171,12 +5569,11 @@ function bindConstellationCanvasEvents() {
         if (state.constellation.selectedId === hit.imdb_id) {
           openMovieModal(hit.imdb_id);
         } else {
-          state.constellation.selectedId = hit.imdb_id;
-          updateConstellationTooltip(hit);
-          drawConstellationCanvas();
+          selectConstellationOrigin(hit.imdb_id, { focus: true, animate: true });
         }
       } else {
         state.constellation.selectedId = null;
+        refreshConstellationDiscoveryAndNearby();
         updateConstellationTooltip(null);
         drawConstellationCanvas();
       }
@@ -5242,6 +5639,30 @@ function bindConstellationCanvasEvents() {
     });
   }
 
+  if (jumpChips) {
+    jumpChips.addEventListener("click", (e) => {
+      const chip = e.target.closest("[data-const-jump]");
+      if (chip) {
+        selectConstellationOrigin(chip.dataset.constJump, { focus: true, animate: true });
+      }
+    });
+  }
+
+  if (discoveryPanel) {
+    discoveryPanel.addEventListener("click", (e) => {
+      const chainBtn = e.target.closest("[data-const-chain]");
+      if (chainBtn) {
+        e.stopPropagation();
+        selectConstellationOrigin(chainBtn.dataset.constChain, { focus: true, animate: true });
+        return;
+      }
+      const detailTarget = e.target.closest("[data-const-detail]");
+      if (detailTarget) {
+        openMovieModal(detailTarget.dataset.constDetail);
+      }
+    });
+  }
+
   window.addEventListener("resize", () => {
     if (state.activeMainView === "constellation") {
       drawConstellationCanvas();
@@ -5257,13 +5678,17 @@ function renderConstellationView() {
   for (const m of state.movies) {
     matchMap.set(m.imdb_id, computeMatchScore(m, state.tasteProfile, userSignals));
   }
-  const filteredSet = buildConstellationFilteredIdSet();
+  const mySubIdSet = buildConstellationMySubIdSet();
+  const filteredSet = buildConstellationFilteredIdSet(mySubIdSet);
   const model = V7.buildConstellationStarModel
-    ? V7.buildConstellationStarModel(state.movies, state.watchMap, filteredSet, matchMap)
+    ? V7.buildConstellationStarModel(state.movies, state.watchMap, filteredSet, matchMap, { mySubIdSet })
     : { stars: [], missingCount: state.movies.length, totalCount: state.movies.length };
 
   state.constellation.stars = model.stars;
   state.constellation.missingCount = model.missingCount;
+  state.constellation.gridAreas = typeof V7.computeConstellationGridAreas === "function"
+    ? V7.computeConstellationGridAreas(model.stars, 3, 2)
+    : [];
 
   const hintEl = document.getElementById("constellation-missing-hint");
   if (hintEl) {
@@ -5280,11 +5705,37 @@ function renderConstellationView() {
     }
   }
 
+  // 初回表示時は #1 ランクまたは最上位 ★5 を自動で起点に選択
+  let shouldAutoFocus = false;
+  if (!state.constellation.initializedOrigin && !state.constellation.selectedId && model.stars.length > 0) {
+    const defaultOrigin = typeof V7.pickDefaultConstellationOrigin === "function"
+      ? V7.pickDefaultConstellationOrigin(model.stars, state.watchMap)
+      : model.stars[0];
+    if (defaultOrigin) {
+      state.constellation.selectedId = defaultOrigin.imdb_id;
+      state.constellation.initializedOrigin = true;
+      shouldAutoFocus = true;
+    }
+  } else if (
+    state.constellation.selectedId &&
+    !model.stars.some((s) => s.imdb_id === state.constellation.selectedId)
+  ) {
+    state.constellation.selectedId = null;
+  }
+
+  refreshConstellationDiscoveryAndNearby();
+
   const activeStar = state.constellation.selectedId
     ? model.stars.find((s) => s.imdb_id === state.constellation.selectedId) || null
     : null;
   updateConstellationTooltip(activeStar);
-  requestAnimationFrame(drawConstellationCanvas);
+  requestAnimationFrame(() => {
+    if (shouldAutoFocus && activeStar) {
+      focusConstellationOnStar(activeStar, { targetZoom: 1.85, animate: false });
+    } else {
+      drawConstellationCanvas();
+    }
+  });
 }
 
 initApp();

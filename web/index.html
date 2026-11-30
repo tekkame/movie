@@ -344,37 +344,59 @@
           <button id="constellation-back-btn" type="button" class="btn btn-secondary">← 一覧へ戻る</button>
           <div>
             <h2 class="constellation-page-title">🌌 映画星座マップ</h2>
-            <p id="constellation-subtitle" class="constellation-subtitle">似たムード・テーマの作品同士が近くに光る2D星空マップ</p>
+            <p id="constellation-subtitle" class="constellation-subtitle">★5お気に入りの星から、すぐ隣の未視聴名作をたどる夜空マップ</p>
           </div>
         </div>
         <div class="constellation-toolbar">
           <div class="constellation-filter-pills">
-            <label class="checkbox-label constellation-subs-toggle">
+            <label class="const-toggle-pill">
               <input id="constellation-my-subs-only" type="checkbox" />
-              <span>📺 マイサブスクで絞る</span>
+              <span>📺 マイサブスクのみ</span>
+            </label>
+            <label class="const-toggle-pill">
+              <input id="constellation-highlight-85" type="checkbox" />
+              <span>✨ マッチ85%以上の未視聴だけ強調</span>
             </label>
           </div>
           <div class="constellation-zoom-controls" role="group" aria-label="星座マップズーム操作">
-            <button id="constellation-zoom-in" type="button" class="btn btn-secondary btn-sm" title="拡大">＋</button>
-            <button id="constellation-zoom-out" type="button" class="btn btn-secondary btn-sm" title="縮小">－</button>
-            <button id="constellation-zoom-reset" type="button" class="btn btn-ghost btn-sm" title="全体表示に戻す">⟲ リセット</button>
+            <button id="constellation-zoom-in" type="button" class="btn btn-secondary btn-sm" title="拡大" aria-label="拡大">＋</button>
+            <button id="constellation-zoom-out" type="button" class="btn btn-secondary btn-sm" title="縮小" aria-label="縮小">－</button>
+            <button id="constellation-zoom-reset" type="button" class="btn btn-ghost btn-sm" title="全体表示に戻す">リセット</button>
           </div>
         </div>
       </div>
 
-      <div id="constellation-missing-hint" class="constellation-hint hidden"></div>
-
-      <div class="constellation-legend" aria-label="星の凡例">
-        <span class="const-leg-item"><span class="const-dot const-dot-gold"></span>★5（あなたのお気に入り）</span>
-        <span class="const-leg-item"><span class="const-dot const-dot-watched"></span>視聴済み（★4以下）</span>
-        <span class="const-leg-item"><span class="const-dot const-dot-watchlist"></span>🔖 観たいリスト</span>
-        <span class="const-leg-item"><span class="const-dot const-dot-bright"></span>未視聴（条件一致・マッチ度サイズ）</span>
-        <span class="const-leg-item"><span class="const-dot const-dot-dim"></span>条件外</span>
+      <div class="constellation-jump-bar" aria-label="★5 周辺ジャンプ">
+        <span class="const-jump-label">★5 周辺ジャンプ</span>
+        <div id="constellation-jump-chips" class="const-jump-chips" role="list"></div>
       </div>
 
-      <div id="constellation-stage" class="constellation-stage">
-        <canvas id="constellation-canvas" class="constellation-canvas" aria-label="映画星座マップキャンバス"></canvas>
-        <div id="constellation-tooltip" class="constellation-tooltip hidden" role="status"></div>
+      <div id="constellation-missing-hint" class="constellation-hint hidden"></div>
+
+      <div class="constellation-workspace">
+        <div class="constellation-map-col">
+          <div id="constellation-stage" class="constellation-stage">
+            <canvas id="constellation-canvas" class="constellation-canvas" aria-label="映画星座マップキャンバス"></canvas>
+            <div class="constellation-legend-overlay" aria-label="星の凡例">
+              <span class="const-leg-item"><span class="const-dot const-dot-gold"></span>★5</span>
+              <span class="const-leg-item"><span class="const-dot const-dot-cyan"></span>観たい</span>
+              <span class="const-leg-item"><span class="const-dot const-dot-promising"></span>未視聴(85%+/サブスク)</span>
+              <span class="const-leg-item"><span class="const-dot const-dot-watched"></span>既見★4以下</span>
+              <span class="const-leg-item"><span class="const-dot const-dot-stardust"></span>未視聴</span>
+            </div>
+            <div id="constellation-tooltip" class="constellation-tooltip hidden" role="status"></div>
+          </div>
+        </div>
+
+        <aside id="constellation-discovery-panel" class="constellation-discovery-panel" aria-label="星座ディスカバリーパネル">
+          <div id="constellation-origin-card" class="const-origin-card"></div>
+          <div class="const-nearby-section">
+            <div class="const-nearby-header">
+              <h3 class="const-nearby-title">✨ すぐ隣にある未視聴の激似おすすめ（5本）</h3>
+            </div>
+            <div id="constellation-nearby-list" class="const-nearby-list"></div>
+          </div>
+        </aside>
       </div>
     </section>
   </main>

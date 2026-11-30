@@ -79,8 +79,13 @@
     return "★".repeat(n) + "☆".repeat(5 - n);
   }
 
-  function buildConstellationStarModel(movies, watchMap = {}, filteredIdSet = null, matchScoreMap = null) {
+  function clampNum(val, min, max) {
+    return Math.max(min, Math.min(max, val));
+  }
+
+  function buildConstellationStarModel(movies, watchMap = {}, filteredIdSet = null, matchScoreMap = null, options = {}) {
     const list = Array.isArray(movies) ? movies : [];
+    const mySubIdSet = options && options.mySubIdSet instanceof Set ? options.mySubIdSet : null;
     const stars = [];
     let missingCount = 0;
 
@@ -102,32 +107,42 @@
       const matchScore = matchScoreMap && matchScoreMap.has(m.imdb_id)
         ? Number(matchScoreMap.get(m.imdb_id))
         : Number(m._matchScore ?? m.composite_score ?? 70);
+      const isMySubMatch = mySubIdSet ? mySubIdSet.has(m.imdb_id) : false;
+      const isPromising = !isWatched && !isWatchlist && isMatchesFilter && (matchScore >= 85 || isMySubMatch);
+      const personalRank = w?.personal_rank != null ? Number(w.personal_rank) : null;
 
       let category = "unwatched_dim";
-      let baseRadius = 3.2;
+      let baseRadius = 1.7;
+      let stardustAlpha = 0.32;
       let labelPriority = 0;
 
       if (isWatched && rating === 5) {
         category = "rating5";
-        baseRadius = 6.2;
-        labelPriority = 100 + (w?.personal_rank ? Math.max(0, 50 - Number(w.personal_rank)) : 0);
+        if (personalRank != null && Number.isFinite(personalRank) && personalRank > 0) {
+          baseRadius = clampNum(6.2 - Math.min(20, personalRank - 1) * 0.05, 5.2, 6.2);
+        } else {
+          baseRadius = 5.4;
+        }
+        labelPriority = 100 + (personalRank ? Math.max(0, 50 - personalRank) : 0);
       } else if (isWatched) {
         category = "watched";
-        baseRadius = 3.8;
+        baseRadius = 1.8;
         labelPriority = 20 + (rating || 0);
       } else if (isWatchlist) {
         category = "watchlist";
-        baseRadius = 4.6;
+        baseRadius = 3.0;
         labelPriority = 50 + matchScore * 0.1;
-      } else if (isMatchesFilter) {
+      } else if (isPromising) {
         category = "unwatched_bright";
-        // マッチ度に応じてサイズスケール (3.0 〜 5.8)
-        const clampedMatch = Math.max(40, Math.min(99, matchScore));
-        baseRadius = 3.0 + ((clampedMatch - 40) / 59) * 2.8;
+        const clampedMatch = clampNum(matchScore, 70, 99);
+        baseRadius = 2.8 + ((clampedMatch - 70) / 29) * 0.6;
         labelPriority = 30 + matchScore * 0.2;
       } else {
         category = "unwatched_dim";
-        baseRadius = 2.1;
+        const clampedLow = clampNum(matchScore, 40, 84);
+        const t = (clampedLow - 40) / 44;
+        baseRadius = 1.4 + t * 0.8;
+        stardustAlpha = isMatchesFilter ? 0.25 + t * 0.17 : 0.25;
         labelPriority = 0;
       }
 
@@ -137,13 +152,16 @@
         mapX: mx,
         mapY: my,
         category,
-        baseRadius,
+        baseRadius: Number(baseRadius.toFixed(2)),
+        stardustAlpha: Number(stardustAlpha.toFixed(3)),
         matchScore: Math.round(matchScore),
         rating,
         isWatched,
         isWatchlist,
         isMatchesFilter,
-        personalRank: w?.personal_rank != null ? Number(w.personal_rank) : null,
+        isMySubMatch,
+        isPromising,
+        personalRank,
         labelPriority,
       });
     }
@@ -153,6 +171,322 @@
       missingCount,
       totalCount: list.length,
     };
+  }
+
+  const CONSTELLATION_DESCRIPTOR_MAP = {
+    "Sci-Fi": { key: "scifi", text: "SF" },
+    "SF・世界観没入": { key: "scifi", text: "SF" },
+    Action: { key: "action", text: "体感アクション" },
+    "爽快アクション": { key: "action", text: "体感アクション" },
+    Thriller: { key: "thriller", text: "重厚スリラー" },
+    "重厚サスペンス": { key: "thriller", text: "重厚スリラー" },
+    Crime: { key: "crime", text: "クライム" },
+    Mystery: { key: "mystery", text: "頭脳ミステリー" },
+    "頭脳戦・ミステリー": { key: "mystery", text: "頭脳ミステリー" },
+    Horror: { key: "horror", text: "不穏ホラー" },
+    "不穏・ホラー": { key: "horror", text: "不穏ホラー" },
+    Animation: { key: "animation", text: "本格アニメ" },
+    "本格アニメ": { key: "animation", text: "本格アニメ" },
+    Adventure: { key: "adventure", text: "スペクタクル冒険" },
+    Fantasy: { key: "fantasy", text: "幻想ファンタジー" },
+    Romance: { key: "romance", text: "ロマンス" },
+    Comedy: { key: "comedy", text: "痛快コメディ" },
+    "痛快・ブラックコメディ": { key: "comedy", text: "痛快コメディ" },
+    Music: { key: "music", text: "音楽・リズム" },
+    Musical: { key: "music", text: "音楽・リズム" },
+    "音楽・ミュージカル": { key: "music", text: "音楽・リズム" },
+    Biography: { key: "social", text: "社会派・実話" },
+    History: { key: "social", text: "社会派・実話" },
+    "社会派・実話": { key: "social", text: "社会派・実話" },
+    "欧州シネマ": { key: "europe", text: "欧州シネマ" },
+    "アジア傑作": { key: "asia", text: "アジア傑作" },
+    "観客熱狂": { key: "crowd", text: "観客熱狂" },
+    Drama: { key: "drama", text: "余韻ドラマ" },
+    "余韻ドラマ": { key: "drama", text: "余韻ドラマ" },
+    Family: { key: "family", text: "ファミリー" },
+  };
+
+  const CONSTELLATION_NEBULA_PALETTE = [
+    "99, 102, 241",  // indigo
+    "56, 189, 248",  // sky cyan
+    "14, 165, 233",  // deep cyan
+    "168, 85, 247",  // violet
+    "45, 212, 191",  // teal
+    "245, 158, 11",  // warm amber
+  ];
+
+  const CONSTELLATION_FALLBACK_NAMES = [
+    "ヒューマンドラマ圏",
+    "重厚スリラー圏",
+    "SF・体感アクション圏",
+    "ロマンス・欧州名作圏",
+    "本格アニメ・冒険圏",
+    "クライム・ミステリー圏",
+    "アジア・人間ドラマ圏",
+    "スペクタクル・熱狂圏",
+  ];
+
+  function computeConstellationGridAreas(stars, cols = 3, rows = 2) {
+    const list = Array.isArray(stars) ? stars : [];
+    const totalStars = list.length;
+    const globalCounts = new Map();
+
+    for (const s of list) {
+      const m = s?.movie || s;
+      if (!m) continue;
+      const seenKeys = new Set();
+      for (const rawTag of [...(m.genres || []), ...(m.mood_tags || [])]) {
+        const desc = CONSTELLATION_DESCRIPTOR_MAP[String(rawTag || "").trim()];
+        if (!desc || seenKeys.has(desc.key)) continue;
+        seenKeys.add(desc.key);
+        globalCounts.set(desc.key, (globalCounts.get(desc.key) || 0) + 1);
+      }
+    }
+
+    const cells = [];
+    for (let row = 0; row < rows; row += 1) {
+      for (let col = 0; col < cols; col += 1) {
+        const xMin = 5 + (90 / cols) * col;
+        const xMax = 5 + (90 / cols) * (col + 1);
+        const yMin = 5 + (90 / rows) * row;
+        const yMax = 5 + (90 / rows) * (row + 1);
+        const cellStars = [];
+
+        for (const s of list) {
+          const rawX = s.mapX != null ? s.mapX : (s.map_x != null ? s.map_x : s.movie?.map_x);
+          const rawY = s.mapY != null ? s.mapY : (s.map_y != null ? s.map_y : s.movie?.map_y);
+          const mx = rawX != null ? Number(rawX) : NaN;
+          const my = rawY != null ? Number(rawY) : NaN;
+          if (!Number.isFinite(mx) || !Number.isFinite(my)) continue;
+          const cIdx = clampNum(Math.floor(((mx - 5) / 90) * cols), 0, cols - 1);
+          const rIdx = clampNum(Math.floor(((my - 5) / 90) * rows), 0, rows - 1);
+          if (cIdx === col && rIdx === row) {
+            cellStars.push(s);
+          }
+        }
+
+        const cellCounts = new Map();
+        const descriptorMeta = new Map();
+        for (const s of cellStars) {
+          const m = s?.movie || s;
+          const seenKeys = new Set();
+          for (const rawTag of [...(m.genres || []), ...(m.mood_tags || [])]) {
+            const desc = CONSTELLATION_DESCRIPTOR_MAP[String(rawTag || "").trim()];
+            if (!desc || seenKeys.has(desc.key)) continue;
+            seenKeys.add(desc.key);
+            cellCounts.set(desc.key, (cellCounts.get(desc.key) || 0) + 1);
+            descriptorMeta.set(desc.key, desc);
+          }
+        }
+
+        const ranked = [];
+        const cellTotal = Math.max(1, cellStars.length);
+        for (const [key, cnt] of cellCounts.entries()) {
+          const gCnt = globalCounts.get(key) || cnt;
+          const cellRatio = cnt / cellTotal;
+          const globalRatio = gCnt / Math.max(1, totalStars);
+          const lift = cellRatio / (globalRatio + 0.08);
+          const specificityWeight = key === "drama" ? 0.55 : 1.0;
+          const score = Math.sqrt(cnt) * lift * specificityWeight;
+          ranked.push({
+            key,
+            text: descriptorMeta.get(key).text,
+            count: cnt,
+            score,
+          });
+        }
+        ranked.sort((a, b) => b.score - a.score || b.count - a.count || a.key.localeCompare(b.key));
+
+        cells.push({
+          col,
+          row,
+          index: row * cols + col,
+          xMin,
+          xMax,
+          yMin,
+          yMax,
+          centerX: (xMin + xMax) / 2,
+          centerY: (yMin + yMax) / 2,
+          starCount: cellStars.length,
+          ranked,
+          nebulaRgb: CONSTELLATION_NEBULA_PALETTE[(row * cols + col) % CONSTELLATION_NEBULA_PALETTE.length],
+        });
+      }
+    }
+
+    const usedLabels = new Set();
+    const usedPairSigs = new Set();
+    const usedPrimaryKeys = new Set();
+    // 特徴がはっきりしているセル（starCount > 0）から順に決定
+    const order = [...cells].sort((a, b) => {
+      const aTop = a.ranked[0]?.score || 0;
+      const bTop = b.ranked[0]?.score || 0;
+      return bTop - aTop || b.starCount - a.starCount || a.index - b.index;
+    });
+
+    for (const cell of order) {
+      let chosenLabel = "";
+      let chosenPairSig = "";
+      const r = cell.ranked;
+
+      // 1) 未使用の主軸 + 副軸の組み合わせを探す（順序入れ替えペアも除外）
+      for (let i = 0; i < r.length && !chosenLabel; i += 1) {
+        const first = r[i];
+        if (usedPrimaryKeys.has(first.key) && i < r.length - 1) continue;
+        for (let j = 0; j < r.length; j += 1) {
+          if (i === j) continue;
+          const second = r[j];
+          const pairSig = [first.key, second.key].sort().join("+");
+          const candidate = `${first.text}・${second.text}圏`;
+          if (!usedLabels.has(candidate) && !usedPairSigs.has(pairSig)) {
+            chosenLabel = candidate;
+            chosenPairSig = pairSig;
+            usedPrimaryKeys.add(first.key);
+            break;
+          }
+        }
+        if (!chosenLabel) {
+          const singleCand = `${first.text}圏`;
+          if (!usedLabels.has(singleCand)) {
+            chosenLabel = singleCand;
+            usedPrimaryKeys.add(first.key);
+          }
+        }
+      }
+
+      // 2) 主軸重複を許容して未出ペアを探す
+      for (let i = 0; i < r.length && !chosenLabel; i += 1) {
+        for (let j = 0; j < r.length; j += 1) {
+          if (i === j) continue;
+          const pairSig = [r[i].key, r[j].key].sort().join("+");
+          const candidate = `${r[i].text}・${r[j].text}圏`;
+          if (!usedLabels.has(candidate) && !usedPairSigs.has(pairSig)) {
+            chosenLabel = candidate;
+            chosenPairSig = pairSig;
+            break;
+          }
+        }
+      }
+
+      // 3) それでも埋まらなければ重複なしの既定名称を割り当て
+      if (!chosenLabel) {
+        for (const fb of CONSTELLATION_FALLBACK_NAMES) {
+          if (!usedLabels.has(fb)) {
+            chosenLabel = fb;
+            break;
+          }
+        }
+      }
+      if (!chosenLabel) {
+        chosenLabel = `第${cell.index + 1}星域`;
+      }
+
+      usedLabels.add(chosenLabel);
+      if (chosenPairSig) usedPairSigs.add(chosenPairSig);
+      cell.label = chosenLabel;
+    }
+
+    return cells.sort((a, b) => a.index - b.index);
+  }
+
+  function selectConstellationNearbyUnwatched(originMovie, allMovies, watchMap = {}, options = {}) {
+    if (!originMovie || !originMovie.imdb_id) return [];
+    const ox = Number(originMovie.map_x);
+    const oy = Number(originMovie.map_y);
+    if (!Number.isFinite(ox) || !Number.isFinite(oy)) return [];
+
+    const limit = Math.max(1, Number(options.limit ?? 5));
+    const allowedIdSet = options.allowedIdSet instanceof Set ? options.allowedIdSet : null;
+    const list = Array.isArray(allMovies) ? allMovies : [];
+    const movieMap = new Map();
+    for (const m of list) {
+      if (m && m.imdb_id) movieMap.set(m.imdb_id, m);
+    }
+
+    const isEligible = (cand) => {
+      if (!cand || !cand.imdb_id || cand.imdb_id === originMovie.imdb_id) return false;
+      const cx = cand.map_x != null ? Number(cand.map_x) : NaN;
+      const cy = cand.map_y != null ? Number(cand.map_y) : NaN;
+      if (!Number.isFinite(cx) || !Number.isFinite(cy)) return false;
+      const w = watchMap?.[cand.imdb_id];
+      if (w && (w.status === "watched" || w.my_rating != null)) return false;
+      if (allowedIdSet && !allowedIdSet.has(cand.imdb_id)) return false;
+      return true;
+    };
+
+    const picks = [];
+    const pickedIds = new Set();
+
+    const simIds = Array.isArray(originMovie.similar_ids) ? originMovie.similar_ids : [];
+    for (const simId of simIds) {
+      if (picks.length >= limit) break;
+      const cleanId = String(simId || "").trim();
+      if (!cleanId || pickedIds.has(cleanId)) continue;
+      const cand = movieMap.get(cleanId);
+      if (!isEligible(cand)) continue;
+      const distance = Math.hypot(Number(cand.map_x) - ox, Number(cand.map_y) - oy);
+      picks.push({ movie: cand, source: "similar", distance });
+      pickedIds.add(cleanId);
+    }
+
+    if (picks.length < limit) {
+      const candidates = [];
+      for (const cand of list) {
+        if (!cand || !cand.imdb_id || pickedIds.has(cand.imdb_id)) continue;
+        if (!isEligible(cand)) continue;
+        const distance = Math.hypot(Number(cand.map_x) - ox, Number(cand.map_y) - oy);
+        candidates.push({ movie: cand, source: "distance", distance });
+      }
+      candidates.sort((a, b) => {
+        if (Math.abs(a.distance - b.distance) > 1e-9) return a.distance - b.distance;
+        const scoreDiff = Number(b.movie.composite_score || 0) - Number(a.movie.composite_score || 0);
+        if (scoreDiff !== 0) return scoreDiff;
+        return String(a.movie.imdb_id).localeCompare(String(b.movie.imdb_id));
+      });
+      for (const item of candidates) {
+        if (picks.length >= limit) break;
+        picks.push(item);
+        pickedIds.add(item.movie.imdb_id);
+      }
+    }
+
+    return picks.slice(0, limit);
+  }
+
+  function getConstellationOriginChips(stars, watchMap = {}, limit = 8) {
+    const list = Array.isArray(stars) ? stars : [];
+    const ranked = [];
+    const fiveStars = [];
+    const others = [];
+
+    for (const s of list) {
+      if (!s || !s.imdb_id) continue;
+      const w = watchMap?.[s.imdb_id];
+      const rank = s.personalRank != null ? s.personalRank : (w?.personal_rank != null ? Number(w.personal_rank) : null);
+      const rating = s.rating != null ? s.rating : (w?.my_rating != null ? Number(w.my_rating) : null);
+      if (rank != null && Number.isFinite(rank) && rank > 0) {
+        ranked.push({ star: s, rank });
+      } else if (rating === 5 || s.category === "rating5") {
+        fiveStars.push(s);
+      } else {
+        others.push(s);
+      }
+    }
+
+    ranked.sort((a, b) => a.rank - b.rank || (b.star.movie?.composite_score || 0) - (a.star.movie?.composite_score || 0));
+    fiveStars.sort((a, b) => (b.movie?.composite_score || 0) - (a.movie?.composite_score || 0) || b.matchScore - a.matchScore);
+
+    const out = [...ranked.map((r) => r.star), ...fiveStars];
+    if (out.length === 0) {
+      others.sort((a, b) => b.matchScore - a.matchScore || (b.movie?.composite_score || 0) - (a.movie?.composite_score || 0));
+      return others.slice(0, limit);
+    }
+    return out.slice(0, limit);
+  }
+
+  function pickDefaultConstellationOrigin(stars, watchMap = {}) {
+    const chips = getConstellationOriginChips(stars, watchMap, 1);
+    return chips.length > 0 ? chips[0] : null;
   }
 
   function mergeSimilarUnwatchedMovies(targetMovie, allMovies, watchMap, ruleBasedScorer, limit = 3) {
@@ -225,7 +559,26 @@
     return String(str ?? "")
       .normalize("NFKC")
       .toLowerCase()
-      .replace(/[・･·\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~：]+/g, "");
+      .replace(/[・･·\-\u2010-\u2015\u2212\u30fb\uff65\s_:;,.!?/\\()[\]「」『』【】〜~：'"’‘“”＝=]+/g, "");
+  }
+
+  function matchesMovieSearchQuery(movie, rawQuery, countryString = "") {
+    const normalizedQuery = normalizeSearchText(rawQuery);
+    if (!normalizedQuery) return true;
+    if (!movie) return false;
+    const haystack = normalizeSearchText(
+      [
+        movie.title_ja,
+        movie.title_en,
+        movie.original_title,
+        movie.director,
+        movie.ai_catchcopy,
+        countryString || movie.country,
+        ...(Array.isArray(movie.genres) ? movie.genres : []),
+        ...(Array.isArray(movie.mood_tags) ? movie.mood_tags : []),
+      ].join(" ")
+    );
+    return haystack.includes(normalizedQuery);
   }
 
   function inferAwardsBonus(movie) {
@@ -409,9 +762,14 @@
     matchesVibeFilter,
     renderVibeStarText,
     buildConstellationStarModel,
+    computeConstellationGridAreas,
+    selectConstellationNearbyUnwatched,
+    getConstellationOriginChips,
+    pickDefaultConstellationOrigin,
     mergeSimilarUnwatchedMovies,
     isMovieMissingColumnError,
     normalizeSearchText,
+    matchesMovieSearchQuery,
     inferAwardsBonus,
     computeMatchScore,
   };
