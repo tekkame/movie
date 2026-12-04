@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+JP:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css?v=20261130d" />
+  <link rel="stylesheet" href="./style.css?v=20261204a" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
@@ -22,8 +22,8 @@
         </div>
       </div>
       <div class="header-actions">
-        <button id="toggle-taste-panel-btn" class="btn btn-secondary" type="button" aria-expanded="false" aria-controls="taste-guide-panel">🧠 好み分析・使い方</button>
-        <button id="copy-taste-btn" class="btn btn-secondary" type="button" title="評価履歴と好みプロファイルをAI相談用にコピー">🧠 好みデータをコピー</button>
+        <button id="toggle-taste-panel-btn" class="btn btn-secondary" type="button" aria-expanded="false" aria-controls="taste-guide-panel" title="好み分析・使い方"><span class="btn-label-full">🧠 好み分析・使い方</span><span class="btn-label-short">🧠 分析</span></button>
+        <button id="copy-taste-btn" class="btn btn-secondary" type="button" title="評価履歴と好みプロファイルをAI相談用にコピー"><span class="btn-label-full">🧠 好みデータをコピー</span><span class="btn-label-short">📋</span></button>
         <span id="auth-status-badge" class="badge badge-muted">閲覧モード</span>
         <button id="auth-btn" class="btn btn-secondary" type="button">🔒 ログイン</button>
       </div>
@@ -62,7 +62,7 @@
           <article class="guide-step-card">
             <div class="guide-step-num">STEP 2</div>
             <h3>プリセット &amp; ガチャで今夜の1本を即決</h3>
-            <p><code>🔥 今すぐ観られる自分向け</code> や <code>⏱ 平日サクッと</code> を選び、迷ったら <code>🎲 今夜の3本ガチャ</code> を回せば現在の絞り込み上位20本から即座に3本を提案します。</p>
+            <p><code>🔥 今すぐ観られる自分向け</code> や <code>💎 隠れた名作</code> を選び、迷ったら <code>🎲 今夜の3本ガチャ</code> を回せば現在の絞り込み上位20本から即座に3本を提案します。</p>
           </article>
           <article class="guide-step-card">
             <div class="guide-step-num">STEP 3</div>
@@ -74,19 +74,159 @@
     </section>
 
     <div id="browse-view">
-      <section class="presets-bar" aria-label="シーン別プリセットとガチャ">
-        <div class="presets-scroll">
-          <button type="button" class="preset-btn" data-preset="tonight_for_me">🔥 今すぐ観られる自分向け</button>
-          <button type="button" class="preset-btn" data-preset="weekday_short">⏱ 平日サクッと</button>
-          <button type="button" class="preset-btn" data-preset="holiday_masterpiece">🎬 休日にじっくり名作</button>
-          <button type="button" class="preset-btn" data-preset="horror_thriller">👻 ホラー・スリラー</button>
-          <button id="toggle-vibe-panel-btn" type="button" class="preset-btn vibe-toggle-btn" aria-expanded="false" aria-controls="vibe-sliders-panel">🎚️ 気分スライダー <span id="vibe-active-dot" class="vibe-active-dot hidden" aria-hidden="true"></span></button>
-        </div>
-        <div class="presets-actions">
-          <button id="my-subs-btn" class="btn btn-secondary my-subs-btn" type="button" title="契約中の配信サービスを複数登録">📺 マイサブスク</button>
-          <button id="gacha-btn" class="btn btn-primary gacha-trigger-btn" type="button">🎲 今夜の3本ガチャ</button>
-        </div>
-      </section>
+      <div class="browse-controls-dock">
+        <section class="presets-bar" aria-label="シーン別プリセットとガチャ">
+          <div class="presets-scroll">
+            <button type="button" class="preset-btn" data-preset="tonight_for_me"><span class="btn-label-full">🔥 今すぐ観られる自分向け</span><span class="btn-label-short">🔥 今すぐ観られる</span></button>
+            <button type="button" class="preset-btn" data-preset="hidden_gems">💎 隠れた名作</button>
+            <button type="button" class="preset-btn" data-preset="weekday_short">⏱ 平日サクッと</button>
+            <button type="button" class="preset-btn" data-preset="holiday_masterpiece"><span class="btn-label-full">🎬 休日にじっくり名作</span><span class="btn-label-short">🎬 休日名作</span></button>
+            <button type="button" class="preset-btn" data-preset="horror_thriller">👻 ホラー・スリラー</button>
+            <button id="toggle-vibe-panel-btn" type="button" class="preset-btn vibe-toggle-btn" aria-expanded="false" aria-controls="vibe-sliders-panel"><span class="btn-label-full">🎚️ 気分スライダー</span><span class="btn-label-short">🎚️ 気分</span> <span id="vibe-active-dot" class="vibe-active-dot hidden" aria-hidden="true"></span></button>
+          </div>
+          <div class="presets-actions">
+            <button id="my-subs-btn" class="btn btn-secondary my-subs-btn" type="button" title="契約中の配信サービスを複数登録"><span class="btn-label-full">📺 マイサブスク</span><span class="btn-label-short">📺</span></button>
+            <button id="gacha-btn" class="btn btn-primary gacha-trigger-btn" type="button" title="今夜の3本ガチャ"><span class="btn-label-full">🎲 今夜の3本ガチャ</span><span class="btn-label-short">🎲</span></button>
+          </div>
+        </section>
+
+        <section class="filters-panel" aria-label="映画の絞り込み">
+          <div class="filter-top-bar">
+            <div class="search-wrap">
+              <input id="filter-query" type="search" placeholder="邦題・原題・監督名・タグで検索..." />
+            </div>
+            <button id="toggle-filters-btn" class="btn btn-secondary toggle-filters-btn" type="button" aria-expanded="false" aria-controls="filters-collapsible" title="詳細フィルタ">
+              <span class="filter-btn-icon">⚙</span><span class="filter-btn-label"> 詳細フィルタ</span>
+              <span id="active-filters-badge" class="active-filters-badge hidden">0</span>
+            </button>
+          </div>
+
+          <div id="filters-collapsible" class="filters-collapsible">
+            <div class="filter-row">
+              <div class="filter-group">
+                <label for="filter-decade">年代</label>
+                <select id="filter-decade">
+                  <option value="all">すべて（1950〜）</option>
+                  <option value="2020s">2020年代</option>
+                  <option value="2010s">2010年代</option>
+                  <option value="2000s">2000年代</option>
+                  <option value="1990s">1990年代</option>
+                  <option value="1980s">1980年代</option>
+                  <option value="1970s">1970年代</option>
+                  <option value="1960s">1960年代</option>
+                  <option value="1950s">1950年代</option>
+                </select>
+              </div>
+
+              <div class="filter-group">
+                <label for="filter-year">公開年</label>
+                <select id="filter-year">
+                  <option value="all">すべての年</option>
+                </select>
+              </div>
+
+              <div class="filter-group">
+                <label for="filter-provider">配信サービス</label>
+                <select id="filter-provider">
+                  <option value="all">指定なし</option>
+                  <option value="__my_subs__">📺 マイサブスク</option>
+                  <option value="U-NEXT">U-NEXT</option>
+                  <option value="Amazon Prime Video">Amazon Prime Video</option>
+                  <option value="Netflix">Netflix</option>
+                  <option value="Disney Plus">Disney+</option>
+                  <option value="Hulu">Hulu</option>
+                  <option value="Apple TV">Apple TV</option>
+                  <option value="FOD">FOD</option>
+                </select>
+              </div>
+
+              <div class="filter-group">
+                <label for="filter-slot">選出枠</label>
+                <select id="filter-slot">
+                  <option value="all">すべて</option>
+                  <option value="top12">総合TOP12</option>
+                  <option value="genre_pick">ジャンル・特別代表枠（全体）</option>
+                  <option value="cat:観客カルト枠">🔥 観客カルト枠</option>
+                  <option value="cat:邦画実写枠">🇯🇵 邦画実写枠</option>
+                  <option value="cat:日本アニメ枠">🎌 日本アニメ枠</option>
+                  <option value="cat:オスカー作品賞枠">🏆 オスカー作品賞枠</option>
+                  <option value="cat:推し監督枠">⭐ 推し監督枠</option>
+                </select>
+              </div>
+
+              <div class="filter-group">
+                <label for="filter-genre">ジャンル</label>
+                <select id="filter-genre">
+                  <option value="all">すべてのジャンル</option>
+                </select>
+              </div>
+
+              <div class="filter-group">
+                <label for="filter-runtime">上映時間</label>
+                <select id="filter-runtime">
+                  <option value="">指定なし</option>
+                  <option value="115">115分以下</option>
+                  <option value="140">140分以下</option>
+                </select>
+              </div>
+
+              <div class="filter-group">
+                <label for="filter-watch">視聴ステータス</label>
+                <select id="filter-watch">
+                  <option value="all">すべて</option>
+                  <option value="unwatched">未視聴のみ</option>
+                  <option value="watchlist">観たいリスト</option>
+                  <option value="watched">視聴済み</option>
+                </select>
+              </div>
+
+              <div class="filter-group">
+                <label for="filter-country">国・地域</label>
+                <select id="filter-country">
+                  <option value="">すべて</option>
+                  <option value="english_sphere">アメリカ・英語圏</option>
+                  <option value="jp">日本</option>
+                  <option value="kr">韓国</option>
+                  <option value="eu">欧州</option>
+                  <option value="other">その他</option>
+                </select>
+              </div>
+            </div>
+
+            <div class="filter-row-secondary">
+              <label class="checkbox-label">
+                <input id="filter-flatrate-only" type="checkbox" />
+                <span>見放題のみ</span>
+              </label>
+              <label class="checkbox-label">
+                <input id="filter-exclude-india" type="checkbox" />
+                <span>🇮🇳 インド映画を除外</span>
+              </label>
+              <div class="filter-group compact">
+                <select id="filter-sort" aria-label="並び順">
+                  <option value="year_desc">新しい年順（各年ランク順）</option>
+                  <option value="match_desc">自分マッチ度が高い順</option>
+                  <option value="score_desc">総合スコアが高い順</option>
+                  <option value="imdb_desc">観客評価（IMDb）が高い順</option>
+                  <option value="meta_desc">批評家評価（Metascore）が高い順</option>
+                </select>
+              </div>
+              <button id="reset-filters-btn" class="btn btn-ghost" type="button">条件リセット</button>
+            </div>
+
+            <div class="mobile-detail-extras">
+              <label class="checkbox-label unknown-date-toggle-mobile" title="ONの状態で「観た」や★評価を付けた作品は視聴日（日付未設定）として記録されます">
+                <input id="toggle-unknown-watched-date-mobile" type="checkbox" />
+                <span>📅 視聴日不明</span>
+              </label>
+              <div class="legend mobile-legend">
+                <span class="legend-item"><span class="dot dot-top"></span>総合TOP12</span>
+                <span class="legend-item"><span class="dot dot-genre"></span>代表枠</span>
+              </div>
+            </div>
+          </div>
+        </section>
+      </div>
 
       <!-- 🎚️ 気分スライダー（デフォルト折りたたみ） -->
       <section id="vibe-sliders-panel" class="vibe-sliders-panel hidden" aria-label="5軸の気分スライダー絞り込み">
@@ -148,133 +288,8 @@
         </div>
       </section>
 
-      <section class="filters-panel" aria-label="映画の絞り込み">
-        <div class="filter-top-bar">
-          <div class="search-wrap">
-            <input id="filter-query" type="search" placeholder="邦題・原題・監督名・タグで検索..." />
-          </div>
-          <button id="toggle-filters-btn" class="btn btn-secondary toggle-filters-btn" type="button" aria-expanded="false" aria-controls="filters-collapsible">
-            <span>⚙ 詳細フィルタ</span>
-            <span id="active-filters-badge" class="active-filters-badge hidden">0</span>
-          </button>
-        </div>
-
-        <div id="filters-collapsible" class="filters-collapsible">
-          <div class="filter-row">
-            <div class="filter-group">
-              <label for="filter-decade">年代</label>
-              <select id="filter-decade">
-                <option value="all">すべて（1950〜）</option>
-                <option value="2020s">2020年代</option>
-                <option value="2010s">2010年代</option>
-                <option value="2000s">2000年代</option>
-                <option value="1990s">1990年代</option>
-                <option value="1980s">1980年代</option>
-                <option value="1970s">1970年代</option>
-                <option value="1960s">1960年代</option>
-                <option value="1950s">1950年代</option>
-              </select>
-            </div>
-
-            <div class="filter-group">
-              <label for="filter-year">公開年</label>
-              <select id="filter-year">
-                <option value="all">すべての年</option>
-              </select>
-            </div>
-
-            <div class="filter-group">
-              <label for="filter-provider">配信サービス</label>
-              <select id="filter-provider">
-                <option value="all">指定なし</option>
-                <option value="__my_subs__">📺 マイサブスク</option>
-                <option value="U-NEXT">U-NEXT</option>
-                <option value="Amazon Prime Video">Amazon Prime Video</option>
-                <option value="Netflix">Netflix</option>
-                <option value="Disney Plus">Disney+</option>
-                <option value="Hulu">Hulu</option>
-                <option value="Apple TV">Apple TV</option>
-                <option value="FOD">FOD</option>
-              </select>
-            </div>
-
-            <div class="filter-group">
-              <label for="filter-slot">選出枠</label>
-              <select id="filter-slot">
-                <option value="all">すべて</option>
-                <option value="top12">総合TOP12</option>
-                <option value="genre_pick">ジャンル・特別代表枠（全体）</option>
-                <option value="cat:観客カルト枠">🔥 観客カルト枠</option>
-                <option value="cat:邦画実写枠">🇯🇵 邦画実写枠</option>
-                <option value="cat:日本アニメ枠">🎌 日本アニメ枠</option>
-                <option value="cat:オスカー作品賞枠">🏆 オスカー作品賞枠</option>
-                <option value="cat:推し監督枠">⭐ 推し監督枠</option>
-              </select>
-            </div>
-
-            <div class="filter-group">
-              <label for="filter-genre">ジャンル</label>
-              <select id="filter-genre">
-                <option value="all">すべてのジャンル</option>
-              </select>
-            </div>
-
-            <div class="filter-group">
-              <label for="filter-runtime">上映時間</label>
-              <select id="filter-runtime">
-                <option value="">指定なし</option>
-                <option value="115">115分以下</option>
-                <option value="140">140分以下</option>
-              </select>
-            </div>
-
-            <div class="filter-group">
-              <label for="filter-watch">視聴ステータス</label>
-              <select id="filter-watch">
-                <option value="all">すべて</option>
-                <option value="unwatched">未視聴のみ</option>
-                <option value="watchlist">観たいリスト</option>
-                <option value="watched">視聴済み</option>
-              </select>
-            </div>
-
-            <div class="filter-group">
-              <label for="filter-country">国・地域</label>
-              <select id="filter-country">
-                <option value="">すべて</option>
-                <option value="english_sphere">アメリカ・英語圏</option>
-                <option value="jp">日本</option>
-                <option value="kr">韓国</option>
-                <option value="eu">欧州</option>
-                <option value="other">その他</option>
-              </select>
-            </div>
-          </div>
-
-          <div class="filter-row-secondary">
-            <label class="checkbox-label">
-              <input id="filter-flatrate-only" type="checkbox" />
-              <span>見放題のみ</span>
-            </label>
-            <label class="checkbox-label">
-              <input id="filter-exclude-india" type="checkbox" />
-              <span>🇮🇳 インド映画を除外</span>
-            </label>
-            <div class="filter-group compact">
-              <select id="filter-sort" aria-label="並び順">
-                <option value="year_desc">新しい年順（各年ランク順）</option>
-                <option value="match_desc">自分マッチ度が高い順</option>
-                <option value="score_desc">総合スコアが高い順</option>
-                <option value="imdb_desc">観客評価（IMDb）が高い順</option>
-                <option value="meta_desc">批評家評価（Metascore）が高い順</option>
-              </select>
-            </div>
-            <button id="reset-filters-btn" class="btn btn-ghost" type="button">条件リセット</button>
-          </div>
-        </div>
-      </section>
-
-      <div id="newly-flatrate-banner" class="newly-flatrate-banner hidden" role="region" aria-label="新着見放題通知"></div>
+      <!-- 📺 今月の見放題で観るべきTOP5（新着見放題通知統合・折りたたみ式コンパクトストリップ） -->
+      <section id="monthly-top5-strip" class="monthly-top5-strip hidden" aria-label="今月の見放題TOP5"></section>
 
       <nav id="year-tabs-bar" class="year-tabs-bar" aria-label="公開年タブ"></nav>
 
@@ -294,16 +309,16 @@
           </div>
           <div class="main-view-switch" role="group" aria-label="メインビュー切り替え">
             <button id="main-view-list-btn" type="button" class="main-view-btn active" data-main-view="browse" aria-pressed="true">一覧</button>
-            <button id="results-ranking-btn" type="button" class="main-view-btn" data-main-view="ranking" aria-pressed="false">🏆 マイランキング <span id="results-ranking-count" class="ranking-count-badge">0</span></button>
-            <button id="results-constellation-btn" type="button" class="main-view-btn" data-main-view="constellation" aria-pressed="false">🌌 星座マップ</button>
+            <button id="results-ranking-btn" type="button" class="main-view-btn" data-main-view="ranking" aria-pressed="false">🏆 <span class="btn-label-full">マイランキング </span><span id="results-ranking-count" class="ranking-count-badge">0</span></button>
+            <button id="results-constellation-btn" type="button" class="main-view-btn" data-main-view="constellation" aria-pressed="false">🌌<span class="btn-label-full"> 星座マップ</span></button>
           </div>
           <label class="checkbox-label unknown-date-toggle" title="ONの状態で「観た」や★評価を付けた作品は視聴日（日付未設定）として記録されます">
             <input id="toggle-unknown-watched-date" type="checkbox" />
             <span>📅 視聴日不明</span>
           </label>
           <div class="view-mode-toggle" role="group" aria-label="表示切り替え">
-            <button id="view-mode-card" type="button" class="view-mode-btn active" data-view-mode="card" aria-pressed="true" title="カード表示">▦ カード</button>
-            <button id="view-mode-list" type="button" class="view-mode-btn" data-view-mode="list" aria-pressed="false" title="高速採点リスト表示">☰ リスト</button>
+            <button id="view-mode-card" type="button" class="view-mode-btn active" data-view-mode="card" aria-pressed="true" title="カード表示">▦<span class="btn-label-full"> カード</span></button>
+            <button id="view-mode-list" type="button" class="view-mode-btn" data-view-mode="list" aria-pressed="false" title="高速採点リスト表示">☰<span class="btn-label-full"> リスト</span></button>
           </div>
         </div>
       </div>
@@ -321,13 +336,17 @@
             <p id="ranking-subtitle" class="ranking-subtitle">お気に入りの映画を2択バトルで順位付け</p>
           </div>
         </div>
-        <div class="ranking-subtabs" role="tablist" aria-label="ランキング表示切り替え">
-          <button type="button" class="ranking-subtab active" data-ranking-tab="best" role="tab" aria-selected="true">🏆 歴代ベスト</button>
-          <button type="button" class="ranking-subtab" data-ranking-tab="log" role="tab" aria-selected="false">📅 年間鑑賞ログ</button>
+        <div class="ranking-header-right">
+          <button id="open-dna-modal-ranking-btn" type="button" class="btn btn-secondary btn-sm dna-open-btn">🧬 映画DNAカード</button>
+          <div class="ranking-subtabs" role="tablist" aria-label="ランキング表示切り替え">
+            <button type="button" class="ranking-subtab active" data-ranking-tab="best" role="tab" aria-selected="true">🏆 歴代ベスト</button>
+            <button type="button" class="ranking-subtab" data-ranking-tab="log" role="tab" aria-selected="false">📅 年間鑑賞ログ</button>
+          </div>
         </div>
       </div>
       <div id="ranking-best-panel">
         <div id="ranking-unranked-banner" class="ranking-unranked-banner hidden"></div>
+        <div id="ranking-decade-tabs" class="ranking-decade-tabs" role="tablist" aria-label="年代別ベスト絞り込み"></div>
         <div id="ranking-list" class="ranking-list"></div>
       </div>
       <div id="ranking-log-panel" class="hidden">
@@ -394,6 +413,7 @@
             </div>
             <div id="constellation-nearby-list" class="const-nearby-list"></div>
           </div>
+          <div id="constellation-conquest-section" class="const-conquest-section"></div>
         </aside>
       </div>
     </section>
@@ -407,6 +427,29 @@
   <!-- ⚔️ 2択バトル（二分探索ランキング）モーダル -->
   <dialog id="battle-modal" class="modal modal-battle">
     <div id="battle-modal-body" class="modal-body battle-modal-body"></div>
+  </dialog>
+
+  <!-- 🧬 あなたの映画DNAカードモーダル -->
+  <dialog id="dna-card-modal" class="modal modal-dna">
+    <div class="modal-body dna-modal-body">
+      <div class="modal-header">
+        <div>
+          <h2>🧬 あなたの映画DNAカード</h2>
+          <p id="dna-modal-subtitle" class="dna-modal-subtitle">視聴履歴と★評価からあなたのシネマDNAを可視化</p>
+        </div>
+        <button type="button" class="icon-close" data-close-modal="dna-card-modal" aria-label="閉じる">&times;</button>
+      </div>
+      <div class="dna-canvas-wrap">
+        <canvas id="dna-export-canvas" width="1080" height="1350" class="dna-export-canvas" aria-label="あなたの映画DNAカード"></canvas>
+      </div>
+      <div class="dna-modal-footer">
+        <span id="dna-export-note" class="dna-export-note"></span>
+        <div class="dna-modal-actions">
+          <button id="dna-download-btn" type="button" class="btn btn-primary">💾 画像として保存</button>
+          <button type="button" class="btn btn-secondary" data-close-modal="dna-card-modal">閉じる</button>
+        </div>
+      </div>
+    </div>
   </dialog>
 
   <!-- 🎲 今夜の3本ガチャモーダル -->
@@ -462,9 +505,9 @@
     </form>
   </dialog>
 
-  <script src="./config.example.js?v=20261130d"></script>
-  <script src="./config.js?v=20261130d" onerror="/* config.js未配置時はデモモードで動作 */"></script>
-  <script src="./v7_logic.js?v=20261130d"></script>
-  <script src="./app.js?v=20261130d"></script>
+  <script src="./config.example.js?v=20261204a"></script>
+  <script src="./config.js?v=20261204a" onerror="/* config.js未配置時はデモモードで動作 */"></script>
+  <script src="./v7_logic.js?v=20261204a"></script>
+  <script src="./app.js?v=20261204a"></script>
 </body>
 </html>

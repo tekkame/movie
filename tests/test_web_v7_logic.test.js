@@ -285,8 +285,8 @@ test("computeMatchScore applies avoid_directors penalty (-8) to Damien Chazelle 
   };
   const chazelleScore = logic.computeMatchScore(laLaLand, profile, null);
   const neutralScore = logic.computeMatchScore(sameFilmWithoutPenalty, profile, null);
-  assert.equal(chazelleScore, 75);
-  assert.equal(neutralScore, 83);
+  assert.equal(chazelleScore, 76);
+  assert.equal(neutralScore, 84);
   assert.equal(neutralScore - chazelleScore, 8);
 
   // 2. 日本アニメ別加点 (jp_anime_bonus) 検証: 同じAnimationでも ja は en より加点される
@@ -398,4 +398,245 @@ test("selectConstellationNearbyUnwatched filters by minMatchScore when highlight
   });
   assert.deepEqual(picks.map((p) => p.movie.imdb_id), ["tt_hi_sim", "tt_hi_near"]);
 });
+
+test("#9 computeMatchScore treats additive decimal weights (Comedy 0.5 / Music 1.5) positively without legacy multiplier bug", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const profile = JSON.parse(
+    fs.readFileSync(path.join(__dirname, "..", "web", "taste_profile.json"), "utf8")
+  );
+
+  // Comedy 0.5 単体でベース(ジャンルなし)より +0.5 程度プラスに寄与する（以前の (0.5-1)*15 = -7.5 バグにならない）
+  const baseMovie = {
+    imdb_id: "tt_base",
+    release_year: 2016,
+    genres: [],
+    director: "Other Director",
+    original_language: "en",
+    imdb_rating: 8.0,
+    metascore: 80,
+    rt_score: 80,
+    awards_bonus: 0,
+  };
+  const comedyOnly = { ...baseMovie, genres: ["Comedy"] };
+  const baseScore = logic.computeMatchScore(baseMovie, profile, null);
+  const comedyScore = logic.computeMatchScore(comedyOnly, profile, null);
+  assert.ok(comedyScore >= baseScore, `Comedy 0.5 should contribute positively/small: base=${baseScore}, comedy=${comedyScore}`);
+  assert.ok(comedyScore - baseScore <= 1, `Comedy 0.5 contribution should be small (+0.5): diff=${comedyScore - baseScore}`);
+
+  // La La Land (Comedy 0.5, Drama -0.5, Music 1.5) は (0.5 - 0.5 + 1.5)/sqrt(3) = +0.87 のプラス補正
+  const laLaLand = {
+    imdb_id: "tt3783958",
+    release_year: 2016,
+    genres: ["Comedy", "Drama", "Music"],
+    director: "Damien Chazelle",
+    original_language: "en",
+    imdb_rating: 8.0,
+    metascore: 94,
+    rt_score: 91,
+    awards_bonus: 10,
+    runtime_minutes: 128,
+  };
+  const laLaNoGenres = { ...laLaLand, genres: [] };
+  assert.equal(logic.computeMatchScore(laLaLand, profile, null), 76);
+  assert.equal(logic.computeMatchScore({ ...laLaLand, director: "Other Director" }, profile, null), 84);
+  assert.ok(
+    logic.computeMatchScore(laLaLand, profile, null) > logic.computeMatchScore(laLaNoGenres, profile, null),
+    "La La Land additive genre weights (+0.5 -0.5 +1.5) must exceed no-genre baseline"
+  );
+
+  // レガシー乗数フォーマット（全重みが0.5〜2.0で<=0なし、または明示指定）は後方互換で変換する
+  const legacyImplicit = {
+    ...profile,
+    genre_weights: { Thriller: 1.5, Comedy: 0.6 },
+  };
+  const legacyComedy = logic.computeMatchScore(comedyOnly, legacyImplicit, null);
+  assert.ok(legacyComedy < baseScore, `implicit legacy multiplier 0.6 should penalize: base=${baseScore}, legacy=${legacyComedy}`);
+
+  const legacyExplicit = {
+    ...profile,
+    genre_weight_format: "multiplier",
+    genre_weights: { Comedy: 0.5, Drama: 1.0, Music: 1.5 },
+  };
+  assert.equal(logic.computeMatchScore(laLaLand, legacyExplicit, null), 75);
+});
+
+test("#2 formatVoteCountJa and selectHiddenGems pick low-vote high-rating high-match unwatched gems by decade", () => {
+  assert.equal(logic.formatVoteCountJa(12000), "1.2万票");
+  assert.equal(logic.formatVoteCountJa(145000), "14.5万票");
+  assert.equal(logic.formatVoteCountJa(980000), "98万票");
+  assert.equal(logic.formatVoteCountJa(5400), "5,400票");
+  assert.equal(logic.formatVoteCountJa(null), "");
+
+  const movies = [
+    // 2010s: 10 movies -> votes 8.5k, 9k, 9.5k, 10k, 12k, 200k..900k (cutoff index floor(9*0.35)=3 -> <=10k)
+    { imdb_id: "tt_gem_1", release_year: 2014, imdb_votes: 10000, imdb_rating: 7.5, metascore: 78, _matchScore: 86 },
+    { imdb_id: "tt_gem_watched", release_year: 2015, imdb_votes: 9500, imdb_rating: 8.1, metascore: 85, _matchScore: 92 },
+    { imdb_id: "tt_gem_low_match", release_year: 2016, imdb_votes: 12000, imdb_rating: 7.8, metascore: 75, _matchScore: 70 },
+    { imdb_id: "tt_gem_low_rate", release_year: 2017, imdb_votes: 9000, imdb_rating: 6.5, metascore: 60, _matchScore: 88 },
+    { imdb_id: "tt_gem_2", release_year: 2018, imdb_votes: 8500, imdb_rating: 7.0, metascore: 74, _matchScore: 89 },
+    { imdb_id: "tt_popular_1", release_year: 2019, imdb_votes: 200000, imdb_rating: 8.5, metascore: 90, _matchScore: 95 },
+    { imdb_id: "tt_popular_2", release_year: 2012, imdb_votes: 500000, imdb_rating: 8.3, metascore: 88, _matchScore: 91 },
+    { imdb_id: "tt_popular_3", release_year: 2011, imdb_votes: 900000, imdb_rating: 8.7, metascore: 92, _matchScore: 94 },
+    { imdb_id: "tt_popular_4", release_year: 2013, imdb_votes: 350000, imdb_rating: 8.1, metascore: 85, _matchScore: 90 },
+    { imdb_id: "tt_popular_5", release_year: 2010, imdb_votes: 450000, imdb_rating: 8.2, metascore: 86, _matchScore: 91 },
+    // 1990s: votes 8k, 80k, 300k, 600k (cutoff index floor(3*0.35)=1 -> <=80k)
+    { imdb_id: "tt_90s_gem", release_year: 1994, imdb_votes: 8000, imdb_rating: 7.9, metascore: 80, _matchScore: 82 },
+    { imdb_id: "tt_90s_pop", release_year: 1995, imdb_votes: 600000, imdb_rating: 8.6, metascore: 85, _matchScore: 93 },
+  ];
+  const watchMap = {
+    tt_gem_watched: { status: "watched", my_rating: 5 },
+  };
+  const gems = logic.selectHiddenGems(movies, { watchMap });
+  assert.deepEqual(gems.map((m) => m.imdb_id), ["tt_gem_2", "tt_gem_1", "tt_90s_gem"]);
+});
+
+test("#3 selectMonthlyFlatrateTop5 ranks unwatched flatrate movies with 30-day newly_flatrate boost", () => {
+  const nowMs = Date.parse("2026-12-04T00:00:00Z");
+  const recentIso = "2026-11-20T00:00:00Z"; // 14 days ago (within 30d)
+  const oldIso = "2026-09-01T00:00:00Z"; // >30 days ago
+  const movies = [
+    { imdb_id: "tt_w", jp_providers: { flatrate: ["Netflix"] }, _matchScore: 98, composite_score: 95 },
+    { imdb_id: "tt_a", jp_providers: { flatrate: ["Netflix"] }, _matchScore: 90, composite_score: 88 },
+    { imdb_id: "tt_new", jp_providers: { flatrate: ["U-NEXT"] }, newly_flatrate_providers: ["U-NEXT"], newly_flatrate_at: recentIso, _matchScore: 88, composite_score: 84 },
+    { imdb_id: "tt_old_new", jp_providers: { flatrate: ["Netflix"] }, newly_flatrate_providers: ["Netflix"], newly_flatrate_at: oldIso, _matchScore: 85, composite_score: 83 },
+    { imdb_id: "tt_rent", jp_providers: { flatrate: [], rent: ["Netflix"] }, _matchScore: 99, composite_score: 96 },
+    { imdb_id: "tt_other_sub", jp_providers: { flatrate: ["Hulu"] }, _matchScore: 94, composite_score: 90 },
+  ];
+  const watchMap = { tt_w: { status: "watched", my_rating: 5 } };
+
+  const withSubs = logic.selectMonthlyFlatrateTop5(movies, {
+    watchMap,
+    mySubscriptions: ["Netflix", "U-NEXT"],
+    nowMs,
+  });
+  assert.deepEqual(withSubs.map((x) => x.movie.imdb_id), ["tt_new", "tt_a", "tt_old_new"]);
+  assert.equal(withSubs[0].isNewlyFlatrate, true);
+  assert.equal(withSubs[2].isNewlyFlatrate, false);
+
+  const allFlatrate = logic.selectMonthlyFlatrateTop5(movies, {
+    watchMap,
+    mySubscriptions: [],
+    nowMs,
+  });
+  assert.deepEqual(allFlatrate.map((x) => x.movie.imdb_id), ["tt_new", "tt_other_sub", "tt_a", "tt_old_new"]);
+});
+
+test("#4 computeMovieDnaProfile weights ★4-5 heavier and classifyMovieDnaType returns deterministic types", () => {
+  const movies = [
+    {
+      imdb_id: "tt1",
+      title_ja: "No.1",
+      genres: ["Sci-Fi", "Thriller"],
+      director: "Christopher Nolan",
+      vibe_scores: { pace: 5, mind: 5, immersion: 5, heaviness: 4, family: 2 },
+    },
+    {
+      imdb_id: "tt2",
+      title_ja: "No.2",
+      genres: ["Crime", "Thriller"],
+      director: "Bong Joon Ho",
+      vibe_scores: { pace: 4, mind: 5, immersion: 4, heaviness: 4, family: 1 },
+    },
+    {
+      imdb_id: "tt3",
+      title_ja: "LowRated",
+      genres: ["Family", "Comedy"],
+      director: "Other Director",
+      vibe_scores: { pace: 1, mind: 1, immersion: 1, heaviness: 1, family: 5 },
+    },
+  ];
+  const watchMap = {
+    tt1: { status: "watched", my_rating: 5, personal_rank: 1 },
+    tt2: { status: "watched", my_rating: 4, personal_rank: 2 },
+    tt3: { status: "watched", my_rating: 1 },
+  };
+  const dna = logic.computeMovieDnaProfile(movies, watchMap);
+  assert.equal(dna.totalWatched, 3);
+  assert.equal(dna.ratedCount, 3);
+  assert.equal(dna.fiveStarCount, 1);
+  // ★5(3.0) + ★4(1.8) dominate ★1(0.2)
+  assert.ok(dna.vibeAverages.pace > 4.2, `expected pace > 4.2, got ${dna.vibeAverages.pace}`);
+  assert.ok(dna.vibeAverages.mind > 4.5, `expected mind > 4.5, got ${dna.vibeAverages.mind}`);
+  assert.equal(dna.topGenres[0].genre, "Thriller");
+  assert.equal(dna.topDirectors[0].name, "Christopher Nolan");
+  assert.equal(dna.topRanked[0].movie.imdb_id, "tt1");
+  assert.equal(dna.dnaType.name, "疾走×考察型シネフィル");
+
+  assert.equal(
+    logic.classifyMovieDnaType({ pace: 4.6, mind: 4.5, immersion: 3.5, heaviness: 3.2, family: 2.5 }).name,
+    "疾走×考察型シネフィル"
+  );
+  assert.equal(
+    logic.classifyMovieDnaType({ pace: 2.0, mind: 3.4, immersion: 3.2, heaviness: 4.7, family: 2.8 }).name,
+    "余韻×重厚ドラマ職人"
+  );
+  assert.equal(
+    logic.classifyMovieDnaType({ pace: 3.1, mind: 2.9, immersion: 3.0, heaviness: 3.0, family: 3.1 }).name,
+    "全方位バランス型キュレーター"
+  );
+});
+
+test("#5 filterRankingByDecade filters ranked movies by decade including pre1980", () => {
+  const ranked = [
+    { rank: 1, movie: { imdb_id: "t20", release_year: 2023 } },
+    { rank: 2, movie: { imdb_id: "t10", release_year: 2016 } },
+    { rank: 3, movie: { imdb_id: "t90", release_year: 1995 } },
+    { rank: 4, movie: { imdb_id: "t70", release_year: 1974 } },
+    { rank: 5, movie: { imdb_id: "t50", release_year: 1957 } },
+  ];
+  assert.equal(logic.filterRankingByDecade(ranked, "all").length, 5);
+  assert.deepEqual(logic.filterRankingByDecade(ranked, "2020s").map((x) => x.movie.imdb_id), ["t20"]);
+  assert.deepEqual(logic.filterRankingByDecade(ranked, "1990s").map((x) => x.movie.imdb_id), ["t90"]);
+  assert.deepEqual(logic.filterRankingByDecade(ranked, "pre1980").map((x) => x.movie.imdb_id), ["t70", "t50"]);
+});
+
+test("#6 computeConstellationConquest, pickUnexploredAreaMovie, and layoutNebulaAreaLabels prevent overlap", () => {
+  const stars = [
+    { imdb_id: "s00_w", mapX: 15, mapY: 20, isWatched: true, matchScore: 80, movie: { imdb_id: "s00_w", genres: ["Drama"] } },
+    { imdb_id: "s00_u", mapX: 18, mapY: 25, isWatched: false, matchScore: 76, movie: { imdb_id: "s00_u", genres: ["Drama"] } },
+    { imdb_id: "s21_u1", mapX: 82, mapY: 75, isWatched: false, matchScore: 72, movie: { imdb_id: "s21_u1", genres: ["Sci-Fi"] } },
+    { imdb_id: "s21_u2", mapX: 84, mapY: 78, isWatched: false, matchScore: 91, movie: { imdb_id: "s21_u2", genres: ["Sci-Fi"] } },
+  ];
+  const areas = logic.computeConstellationGridAreas(stars, 3, 2);
+  const conquest = logic.computeConstellationConquest(areas, stars, {});
+  assert.equal(conquest.overallWatched, 1);
+  assert.equal(conquest.overallTotal, 4);
+  assert.equal(conquest.overallPct, 25);
+
+  const area00 = conquest.areas.find((a) => a.col === 0 && a.row === 0);
+  const area21 = conquest.areas.find((a) => a.col === 2 && a.row === 1);
+  assert.equal(area00.conquestPct, 50);
+  assert.equal(area21.conquestPct, 0);
+
+  const pick = logic.pickUnexploredAreaMovie(areas, stars, {});
+  assert.equal(pick.area.index, area21.index);
+  assert.equal(pick.star.imdb_id, "s21_u2");
+
+  // 狭いモバイルキャンバスで近い座標に集まったラベル同士の重なりを回避
+  const crampedItems = [
+    { id: 0, rawX: 120, rawY: 70, label: "余韻ドラマ・欧州シネマ圏", labelWidth: 140, labelHeight: 15 },
+    { id: 1, rawX: 150, rawY: 74, label: "重厚スリラー・頭脳ミステリー圏", labelWidth: 160, labelHeight: 15 },
+    { id: 2, rawX: 130, rawY: 82, label: "SF・体感アクション圏", labelWidth: 130, labelHeight: 15 },
+  ];
+  const laidOut = logic.layoutNebulaAreaLabels(crampedItems, 355, 320, {
+    safeLeft: 16,
+    safeRight: 16,
+    safeTop: 26,
+    safeBottom: 52,
+    legendRight: 260,
+    legendBottom: 68,
+  });
+  const overlaps = (a, b) => !(a.x2 <= b.x1 || a.x1 >= b.x2 || a.y2 <= b.y1 || a.y1 >= b.y2);
+  for (let i = 0; i < laidOut.length; i += 1) {
+    for (let j = i + 1; j < laidOut.length; j += 1) {
+      assert.equal(
+        overlaps(laidOut[i].bbox, laidOut[j].bbox),
+        false,
+        `labels ${i} and ${j} overlapped: ${JSON.stringify(laidOut[i].bbox)} vs ${JSON.stringify(laidOut[j].bbox)}`
+      );
+    }
+  }
+});
+
 

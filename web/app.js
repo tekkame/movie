@@ -369,6 +369,7 @@ const state = {
   },
   newlyFlatrateFilterActive: false,
   newlyFlatrateBannerDismissed: false,
+  isMonthlyTop5Expanded: null,
   isSyncingLocalToCloud: false,
   hasShownOfflineSaveHint: false,
   hasShownMissingColumnHint: false,
@@ -378,8 +379,10 @@ const state = {
   unknownWatchedDate: false,
   activeMainView: "browse", // "browse" | "ranking" | "constellation"
   activeRankingTab: "best", // "best" | "log"
+  rankingDecadeFilter: "all",
   selectedLogYear: "all",
   isMobileFiltersOpen: false,
+  _hiddenGemBadgeSet: new Set(),
   battle: null, // { targetMovie, ranked, low, high, step, totalEstimatedSteps, queue, phase, decidedRank, isSaving }
   constellation: {
     zoom: 1,
@@ -567,6 +570,11 @@ function setUnknownWatchedDatePref(enabled, { persist = true } = {}) {
   if (checkbox) {
     checkbox.checked = state.unknownWatchedDate;
     checkbox.closest(".unknown-date-toggle")?.classList.toggle("is-active", state.unknownWatchedDate);
+  }
+  const mobileCheckbox = document.getElementById("toggle-unknown-watched-date-mobile");
+  if (mobileCheckbox) {
+    mobileCheckbox.checked = state.unknownWatchedDate;
+    mobileCheckbox.closest(".unknown-date-toggle-mobile")?.classList.toggle("is-active", state.unknownWatchedDate);
   }
   if (persist) {
     try {
@@ -1009,39 +1017,91 @@ function getEligibleNewlyFlatrateItems() {
   return items;
 }
 
-function renderNewlyFlatrateBanner() {
-  const banner = document.getElementById("newly-flatrate-banner");
-  if (!banner) return;
+function renderMonthlyTop5Strip() {
+  const strip = document.getElementById("monthly-top5-strip");
+  if (!strip) return;
 
-  if (state.newlyFlatrateBannerDismissed) {
-    banner.classList.add("hidden");
-    banner.innerHTML = "";
+  const userSignals = buildUserPreferenceSignals();
+  const matchScoreMap = new Map();
+  for (const m of state.movies) {
+    matchScoreMap.set(
+      m.imdb_id,
+      m._matchScore != null ? m._matchScore : computeMatchScore(m, state.tasteProfile, userSignals)
+    );
+  }
+
+  const top5 =
+    typeof V7.selectMonthlyFlatrateTop5 === "function"
+      ? V7.selectMonthlyFlatrateTop5(state.movies, {
+          watchMap: state.watchMap,
+          mySubscriptions: state.mySubscriptions,
+          tasteProfile: state.tasteProfile,
+          userSignals,
+          matchScoreMap,
+          newlyDays: 30,
+          newlyBoost: 8,
+          limit: 5,
+        })
+      : [];
+
+  const newlyEligible = getEligibleNewlyFlatrateItems();
+  if (top5.length === 0 && newlyEligible.length === 0) {
+    strip.classList.add("hidden");
+    strip.innerHTML = "";
     return;
   }
 
-  const items = getEligibleNewlyFlatrateItems();
-  if (items.length === 0) {
-    banner.classList.add("hidden");
-    banner.innerHTML = "";
-    return;
-  }
+  const defaultExpanded = typeof window !== "undefined" ? window.innerWidth > 640 : false;
+  const isExpanded = state.isMonthlyTop5Expanded != null ? Boolean(state.isMonthlyTop5Expanded) : defaultExpanded;
+  const newlyInTop5Count = top5.filter((item) => item.isNewlyFlatrate).length;
+  const scopeLabel = state.mySubscriptions.length > 0 ? "マイサブスク" : "見放題全体";
 
-  const first = items[0];
-  const provLabel = first.providers.slice(0, 2).join("・");
-  const restCount = items.length - 1;
-  const restText = restCount > 0 ? ` 他 ${restCount}本` : "";
-  const activeFilterClass = state.newlyFlatrateFilterActive ? "is-filtering" : "";
+  const cardsHtml = top5
+    .map((item) => {
+      const m = item.movie;
+      const displayTitle = getDisplayTitle(m);
+      const provText = item.providers[0] || "見放題";
+      return `
+        <button type="button" class="monthly-top5-card" data-monthly-open="${escapeHtml(m.imdb_id)}" title="${escapeHtml(displayTitle)} (${m.release_year})">
+          <div class="monthly-top5-poster-wrap">
+            ${renderPosterImageOrFallback(m, { variant: "thumb", loading: "eager" })}
+            ${item.isNewlyFlatrate ? `<span class="monthly-card-new-badge">🆕</span>` : ""}
+            <span class="monthly-card-match">${item.matchScore}%</span>
+          </div>
+          <div class="monthly-top5-title">${escapeHtml(displayTitle)}</div>
+          <div class="monthly-top5-prov">${escapeHtml(provText)}</div>
+        </button>
+      `;
+    })
+    .join("");
 
-  banner.classList.remove("hidden");
-  banner.innerHTML = `
-    <div class="newly-banner-text">
-      <span class="newly-banner-msg">🆕 新着見放題: 『${escapeHtml(getDisplayTitle(first.movie))}』(${escapeHtml(provLabel)})${escapeHtml(restText)}</span>
+  strip.classList.remove("hidden");
+  strip.classList.toggle("is-collapsed", !isExpanded);
+  strip.innerHTML = `
+    <div class="monthly-top5-bar">
+      <button type="button" class="monthly-top5-toggle" data-monthly-toggle="true" aria-expanded="${isExpanded}">
+        <span class="monthly-top5-label">📺 今月の見放題TOP5</span>
+        <span class="monthly-scope-pill">${escapeHtml(scopeLabel)}</span>
+        ${newlyInTop5Count > 0 ? `<span class="monthly-newly-pill">🆕 ${newlyInTop5Count}</span>` : ""}
+        <span class="monthly-chevron" aria-hidden="true">${isExpanded ? "▾" : "▸"}</span>
+      </button>
+      ${
+        newlyEligible.length > 0
+          ? `<button type="button" class="monthly-filter-newly-btn ${state.newlyFlatrateFilterActive ? "is-filtering" : ""}" data-newly-action="filter">${state.newlyFlatrateFilterActive ? "新着解除" : `🆕 新着(${newlyEligible.length})`}</button>`
+          : ""
+      }
     </div>
-    <div class="newly-banner-actions">
-      <button type="button" class="btn btn-secondary newly-banner-view-btn ${activeFilterClass}" data-newly-action="filter">${state.newlyFlatrateFilterActive ? "一覧に戻す" : "見る"}</button>
-      <button type="button" class="newly-banner-close-btn" data-newly-action="dismiss" aria-label="通知を閉じる">&times;</button>
+    <div class="monthly-top5-body ${isExpanded ? "" : "hidden"}">
+      <div class="monthly-top5-scroll">${cardsHtml}</div>
     </div>
   `;
+  if (isExpanded) {
+    attachPosterErrorHandlers(strip);
+  }
+}
+
+function renderNewlyFlatrateBanner() {
+  renderMonthlyTop5Strip();
 }
 
 function inferAwardsBonus(movie) {
@@ -1196,12 +1256,21 @@ function computeMatchScore(movie, tasteProfile = state.tasteProfile, userSignals
 
   // ジャンル重み: 複数ジャンルで加算が過飽和しないよう sqrt(一致数) で正規化し上限[-10, +9]に調整
   const genreWeights = profile.genre_weights && typeof profile.genre_weights === "object" ? profile.genre_weights : {};
+  const genreWeightVals = Object.values(genreWeights)
+    .map(Number)
+    .filter((v) => Number.isFinite(v));
+  const isLegacyMultiplierFormat =
+    profile.genre_weight_format === "multiplier" ||
+    (profile.genre_weight_format !== "additive" &&
+      genreWeightVals.length > 0 &&
+      genreWeightVals.every((v) => v >= 0.5 && v <= 2.0) &&
+      !genreWeightVals.some((v) => v <= 0));
   const movieGenres = Array.isArray(movie.genres) ? movie.genres : [];
   const matchedGenreVals = [];
   for (const g of movieGenres) {
     if (genreWeights[g] != null && !Number.isNaN(Number(genreWeights[g]))) {
       const val = Number(genreWeights[g]);
-      if (val > 0 && val <= 2.0 && !Number.isInteger(val)) {
+      if (isLegacyMultiplierFormat) {
         matchedGenreVals.push((val - 1.0) * 15);
       } else {
         matchedGenreVals.push(val);
@@ -1496,7 +1565,9 @@ function updateMySubscriptionsUI() {
   const count = state.mySubscriptions.length;
   const btn = document.getElementById("my-subs-btn");
   if (btn) {
-    btn.textContent = count > 0 ? `📺 マイサブスク (${count})` : "📺 マイサブスク";
+    btn.innerHTML = count > 0
+      ? `<span class="btn-label-full">📺 マイサブスク (${count})</span><span class="btn-label-short">📺<small class="subs-mini-cnt">${count}</small></span>`
+      : `<span class="btn-label-full">📺 マイサブスク</span><span class="btn-label-short">📺</span>`;
     btn.classList.toggle("has-subs", count > 0);
     btn.setAttribute("aria-pressed", String(count > 0));
   }
@@ -1785,8 +1856,39 @@ function renderTasteAnalyticsDashboard() {
           .join("")
       : `<p class="tg-empty-hint">未視聴の推薦作品を計算中...</p>`;
 
+  const dna = typeof V7.computeMovieDnaProfile === "function"
+    ? V7.computeMovieDnaProfile(state.movies, state.watchMap)
+    : null;
+
+  const dnaPreviewHtml = dna
+    ? `
+      <div class="tg-dna-box">
+        <div class="tg-dna-head">
+          <div>
+            <div class="tg-box-title">🧬 あなたの映画DNAタイプ</div>
+            <div class="tg-dna-type-name">${escapeHtml(dna.dnaType.badge)} ${escapeHtml(dna.dnaType.name)}</div>
+            <p class="tg-dna-type-desc">${escapeHtml(dna.dnaType.desc)}</p>
+          </div>
+          <button id="open-dna-modal-taste-btn" type="button" class="btn btn-primary btn-sm">🧬 DNAカードを見る・保存</button>
+        </div>
+        <div class="tg-dna-preview-row">
+          <canvas id="tg-dna-radar-canvas" width="230" height="200" class="tg-dna-radar-canvas" aria-label="映画DNA 5軸レーダーチャート"></canvas>
+          <div class="tg-dna-axes-summary">
+            <div class="tg-dna-axis-item"><span>テンポ</span><strong>${dna.vibeAverages.pace.toFixed(1)}</strong></div>
+            <div class="tg-dna-axis-item"><span>頭脳</span><strong>${dna.vibeAverages.mind.toFixed(1)}</strong></div>
+            <div class="tg-dna-axis-item"><span>没入</span><strong>${dna.vibeAverages.immersion.toFixed(1)}</strong></div>
+            <div class="tg-dna-axis-item"><span>重さ</span><strong>${dna.vibeAverages.heaviness.toFixed(1)}</strong></div>
+            <div class="tg-dna-axis-item"><span>家族</span><strong>${dna.vibeAverages.family.toFixed(1)}</strong></div>
+          </div>
+        </div>
+      </div>
+    `
+    : "";
+
   container.innerHTML = `
     <div class="tg-col-profile">
+      ${dnaPreviewHtml}
+
       <div class="tg-summary-box">
         <div class="tg-box-title">あなたのシネマ傾向</div>
         <p class="tg-profile-summary">${escapeHtml(state.tasteProfile?.summary || "評価を付けるほど好みが言語化されます。")}</p>
@@ -1823,6 +1925,496 @@ function renderTasteAnalyticsDashboard() {
     </div>
   `;
   attachPosterErrorHandlers(container);
+  if (dna) {
+    const radarCanvas = document.getElementById("tg-dna-radar-canvas");
+    if (radarCanvas) {
+      const rCtx = radarCanvas.getContext("2d");
+      if (rCtx) {
+        rCtx.clearRect(0, 0, radarCanvas.width, radarCanvas.height);
+        drawDnaRadarChart(rCtx, radarCanvas.width / 2, radarCanvas.height / 2 + 4, 68, dna.vibeAverages, {
+          labelFont: "700 11px 'Noto Sans JP', sans-serif",
+          showValues: false,
+          labelOffset: 16,
+        });
+      }
+    }
+  }
+}
+
+function drawDnaRadarChart(ctx, cx, cy, radius, vibeAverages, opts = {}) {
+  const axes = [
+    { key: "pace", label: "テンポ" },
+    { key: "mind", label: "頭脳" },
+    { key: "immersion", label: "没入" },
+    { key: "heaviness", label: "重さ" },
+    { key: "family", label: "家族" },
+  ];
+  const n = axes.length;
+  const labelFont = opts.labelFont || "700 22px 'Noto Sans JP', sans-serif";
+  const valueFont = opts.valueFont || "800 18px 'Inter', sans-serif";
+  const showValues = opts.showValues !== false;
+  const labelOffset = Number(opts.labelOffset ?? 30);
+
+  ctx.save();
+  // 1..5 の同心五角形グリッド
+  for (let level = 1; level <= 5; level += 1) {
+    const r = (radius * level) / 5;
+    ctx.beginPath();
+    for (let i = 0; i < n; i += 1) {
+      const ang = -Math.PI / 2 + (i * Math.PI * 2) / n;
+      const px = cx + Math.cos(ang) * r;
+      const py = cy + Math.sin(ang) * r;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.strokeStyle = level === 5 ? "rgba(251, 191, 36, 0.32)" : "rgba(148, 163, 184, 0.18)";
+    ctx.lineWidth = level === 5 ? 1.5 : 1;
+    ctx.stroke();
+  }
+
+  // 放射軸
+  for (let i = 0; i < n; i += 1) {
+    const ang = -Math.PI / 2 + (i * Math.PI * 2) / n;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(cx + Math.cos(ang) * radius, cy + Math.sin(ang) * radius);
+    ctx.strokeStyle = "rgba(148, 163, 184, 0.22)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+  }
+
+  // データポリゴン
+  const pts = axes.map((ax, i) => {
+    const val = Math.max(0.4, Math.min(5, Number(vibeAverages?.[ax.key] ?? 3)));
+    const r = (radius * val) / 5;
+    const ang = -Math.PI / 2 + (i * Math.PI * 2) / n;
+    return { x: cx + Math.cos(ang) * r, y: cy + Math.sin(ang) * r, val, ax, ang };
+  });
+
+  const fillGrad = ctx.createRadialGradient(cx, cy, 4, cx, cy, radius);
+  fillGrad.addColorStop(0, "rgba(251, 191, 36, 0.42)");
+  fillGrad.addColorStop(1, "rgba(56, 189, 248, 0.26)");
+  ctx.beginPath();
+  pts.forEach((p, idx) => {
+    if (idx === 0) ctx.moveTo(p.x, p.y);
+    else ctx.lineTo(p.x, p.y);
+  });
+  ctx.closePath();
+  ctx.fillStyle = fillGrad;
+  ctx.fill();
+  ctx.strokeStyle = "#fbbf24";
+  ctx.lineWidth = opts.strokeWidth || 2.5;
+  ctx.stroke();
+
+  // 頂点ドット & 軸ラベル
+  for (const p of pts) {
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, opts.dotRadius || 4, 0, Math.PI * 2);
+    ctx.fillStyle = "#fde68a";
+    ctx.fill();
+
+    const lx = cx + Math.cos(p.ang) * (radius + labelOffset);
+    const ly = cy + Math.sin(p.ang) * (radius + labelOffset);
+    ctx.font = labelFont;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#e2e8f0";
+    ctx.fillText(p.ax.label, lx, showValues ? ly - 10 : ly);
+    if (showValues) {
+      ctx.font = valueFont;
+      ctx.fillStyle = "#fbbf24";
+      ctx.fillText(p.val.toFixed(1), lx, ly + 13);
+    }
+  }
+  ctx.restore();
+}
+
+function loadCorsSafeImage(url, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    if (!url) {
+      resolve(null);
+      return;
+    }
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    let done = false;
+    const finish = (res) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      resolve(res);
+    };
+    const timer = setTimeout(() => finish(null), timeoutMs);
+    img.onload = () => finish(img.naturalWidth > 0 ? img : null);
+    img.onerror = () => finish(null);
+    img.src = url;
+  });
+}
+
+function drawRoundedRectPath(ctx, x, y, w, h, r) {
+  const rad = Math.min(r, w / 2, h / 2);
+  ctx.beginPath();
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
+function drawDnaCardOnCanvas(canvas, dna, loadedPosters = [], { skipPosters = false } = {}) {
+  const W = 1080;
+  const H = 1350;
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) return;
+
+  // 背景グラデーション
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, "#0b1020");
+  bg.addColorStop(0.5, "#070910");
+  bg.addColorStop(1, "#0d0f1a");
+  ctx.fillStyle = bg;
+  ctx.fillRect(0, 0, W, H);
+
+  // シネマオーラ
+  const glow1 = ctx.createRadialGradient(220, 180, 20, 220, 180, 520);
+  glow1.addColorStop(0, "rgba(245, 158, 11, 0.16)");
+  glow1.addColorStop(1, "rgba(245, 158, 11, 0)");
+  ctx.fillStyle = glow1;
+  ctx.fillRect(0, 0, W, H);
+
+  const glow2 = ctx.createRadialGradient(860, 520, 20, 860, 520, 480);
+  glow2.addColorStop(0, "rgba(6, 182, 212, 0.14)");
+  glow2.addColorStop(1, "rgba(6, 182, 212, 0)");
+  ctx.fillStyle = glow2;
+  ctx.fillRect(0, 0, W, H);
+
+  // 外枠フレーム
+  ctx.save();
+  drawRoundedRectPath(ctx, 28, 28, W - 56, H - 56, 28);
+  ctx.strokeStyle = "rgba(251, 191, 36, 0.35)";
+  ctx.lineWidth = 2;
+  ctx.stroke();
+  ctx.restore();
+
+  // ヘッダー
+  ctx.font = "800 20px 'Inter', sans-serif";
+  ctx.fillStyle = "#fbbf24";
+  ctx.textAlign = "left";
+  ctx.fillText("🎬 CORE CINEMA ARCHIVE // MOVIE DNA CARD", 64, 86);
+
+  ctx.font = "600 18px 'Inter', sans-serif";
+  ctx.fillStyle = "#94a3b8";
+  ctx.textAlign = "right";
+  ctx.fillText(getTodayDateString().replaceAll("-", "."), W - 64, 86);
+
+  // DNAタイプタイトルボックス
+  ctx.save();
+  drawRoundedRectPath(ctx, 60, 114, W - 120, 150, 20);
+  const titleGrad = ctx.createLinearGradient(60, 114, W - 60, 264);
+  titleGrad.addColorStop(0, "rgba(245, 158, 11, 0.16)");
+  titleGrad.addColorStop(1, "rgba(6, 182, 212, 0.10)");
+  ctx.fillStyle = titleGrad;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(251, 191, 36, 0.45)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.textAlign = "left";
+  ctx.font = "800 18px 'Noto Sans JP', sans-serif";
+  ctx.fillStyle = "#fde68a";
+  ctx.fillText("YOUR CINEMA ARCHETYPE", 90, 150);
+
+  ctx.font = "800 44px 'Noto Sans JP', sans-serif";
+  ctx.fillStyle = "#ffffff";
+  ctx.fillText(`${dna.dnaType.badge} ${dna.dnaType.name}`, 90, 204);
+
+  ctx.font = "600 21px 'Noto Sans JP', sans-serif";
+  ctx.fillStyle = "#cbd5e1";
+  ctx.fillText(dna.dnaType.desc, 90, 242);
+
+  // 左: 5軸レーダーチャート枠
+  ctx.save();
+  drawRoundedRectPath(ctx, 60, 288, 520, 440, 20);
+  ctx.fillStyle = "rgba(17, 20, 29, 0.85)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.font = "700 20px 'Noto Sans JP', sans-serif";
+  ctx.fillStyle = "#94a3b8";
+  ctx.textAlign = "left";
+  ctx.fillText("5軸シネマ傾向（★評価加重平均）", 88, 326);
+
+  drawDnaRadarChart(ctx, 320, 526, 140, dna.vibeAverages, {
+    labelFont: "700 20px 'Noto Sans JP', sans-serif",
+    valueFont: "800 17px 'Inter', sans-serif",
+    labelOffset: 34,
+    strokeWidth: 3,
+    dotRadius: 5,
+  });
+
+  // 右: 統計 + TOP3ジャンル + TOP3監督
+  ctx.save();
+  drawRoundedRectPath(ctx, 604, 288, 416, 440, 20);
+  ctx.fillStyle = "rgba(17, 20, 29, 0.85)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  const statsItems = [
+    { label: "視聴本数", value: `${dna.totalWatched}本` },
+    { label: "平均評価", value: dna.avgRating != null ? `★${dna.avgRating.toFixed(2)}` : "-" },
+    { label: "★5 傑作", value: `${dna.fiveStarCount}本` },
+  ];
+  statsItems.forEach((st, idx) => {
+    const bx = 626 + idx * 126;
+    ctx.save();
+    drawRoundedRectPath(ctx, bx, 312, 118, 92, 14);
+    ctx.fillStyle = "rgba(255, 255, 255, 0.04)";
+    ctx.fill();
+    ctx.strokeStyle = "rgba(255, 255, 255, 0.08)";
+    ctx.stroke();
+    ctx.restore();
+    ctx.textAlign = "center";
+    ctx.font = "600 16px 'Noto Sans JP', sans-serif";
+    ctx.fillStyle = "#94a3b8";
+    ctx.fillText(st.label, bx + 59, 344);
+    ctx.font = "800 28px 'Inter', 'Noto Sans JP', sans-serif";
+    ctx.fillStyle = "#fbbf24";
+    ctx.fillText(st.value, bx + 59, 384);
+  });
+
+  // Top 3 Genres
+  ctx.textAlign = "left";
+  ctx.font = "700 18px 'Noto Sans JP', sans-serif";
+  ctx.fillStyle = "#34d399";
+  ctx.fillText("TOP 3 ジャンル", 628, 442);
+  if (dna.topGenres.length > 0) {
+    dna.topGenres.forEach((g, idx) => {
+      const y = 478 + idx * 34;
+      ctx.font = "700 20px 'Inter', 'Noto Sans JP', sans-serif";
+      ctx.fillStyle = "#ffffff";
+      const avgTxt = g.avgRating != null ? `★${g.avgRating.toFixed(1)}` : "";
+      ctx.fillText(`${idx + 1}. ${g.genre}`, 628, y);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "600 18px 'Inter', sans-serif";
+      ctx.fillText(`${g.count}本 ${avgTxt}`, 994, y);
+      ctx.textAlign = "left";
+    });
+  } else {
+    ctx.font = "600 18px 'Noto Sans JP', sans-serif";
+    ctx.fillStyle = "#64748b";
+    ctx.fillText("視聴データを記録すると表示されます", 628, 480);
+  }
+
+  // Top 3 Directors
+  ctx.font = "700 18px 'Noto Sans JP', sans-serif";
+  ctx.fillStyle = "#38bdf8";
+  ctx.fillText("TOP 3 監督", 628, 598);
+  if (dna.topDirectors.length > 0) {
+    dna.topDirectors.forEach((d, idx) => {
+      const y = 634 + idx * 34;
+      ctx.font = "700 19px 'Inter', 'Noto Sans JP', sans-serif";
+      ctx.fillStyle = "#ffffff";
+      const nameTxt = d.name.length > 20 ? d.name.slice(0, 19) + "…" : d.name;
+      ctx.fillText(`${idx + 1}. ${nameTxt}`, 628, y);
+      ctx.textAlign = "right";
+      ctx.fillStyle = "#94a3b8";
+      ctx.font = "600 18px 'Inter', sans-serif";
+      const avgTxt = d.avgRating != null ? `★${d.avgRating.toFixed(1)}` : "";
+      ctx.fillText(`${d.count}本 ${avgTxt}`, 994, y);
+      ctx.textAlign = "left";
+    });
+  } else {
+    ctx.font = "600 18px 'Noto Sans JP', sans-serif";
+    ctx.fillStyle = "#64748b";
+    ctx.fillText("監督データ蓄積中", 628, 636);
+  }
+
+  // 下段: TOP 3 ランクイン作品ポスター
+  ctx.save();
+  drawRoundedRectPath(ctx, 60, 754, W - 120, 520, 20);
+  ctx.fillStyle = "rgba(17, 20, 29, 0.85)";
+  ctx.fill();
+  ctx.strokeStyle = "rgba(255, 255, 255, 0.1)";
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+
+  ctx.textAlign = "left";
+  ctx.font = "800 22px 'Noto Sans JP', sans-serif";
+  ctx.fillStyle = "#fbbf24";
+  ctx.fillText("🏆 MY ALL-TIME TOP 3", 90, 798);
+
+  const medals = ["👑 1位", "🥈 2位", "🥉 3位"];
+  const borderColors = ["#fbbf24", "#cbd5e1", "#fb923c"];
+  for (let i = 0; i < 3; i += 1) {
+    const px = 94 + i * 314;
+    const py = 824;
+    const pw = 270;
+    const ph = 374;
+    const entry = dna.topRanked[i] || null;
+
+    ctx.save();
+    drawRoundedRectPath(ctx, px, py, pw, ph, 14);
+    ctx.fillStyle = "#121622";
+    ctx.fill();
+    ctx.strokeStyle = entry ? borderColors[i] : "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.clip();
+
+    const posterImg = !skipPosters ? loadedPosters[i] : null;
+    if (posterImg) {
+      ctx.drawImage(posterImg, px, py, pw, ph);
+    } else {
+      const fbGrad = ctx.createLinearGradient(px, py, px + pw, py + ph);
+      fbGrad.addColorStop(0, "#1e293b");
+      fbGrad.addColorStop(1, "#0f172a");
+      ctx.fillStyle = fbGrad;
+      ctx.fillRect(px, py, pw, ph);
+      ctx.font = "600 42px sans-serif";
+      ctx.fillStyle = "rgba(251, 191, 36, 0.45)";
+      ctx.textAlign = "center";
+      ctx.fillText("🎬", px + pw / 2, py + ph / 2 - 18);
+      if (entry) {
+        ctx.font = "700 22px 'Noto Sans JP', sans-serif";
+        ctx.fillStyle = "#e2e8f0";
+        const t = getDisplayTitle(entry.movie).slice(0, 14);
+        ctx.fillText(t, px + pw / 2, py + ph / 2 + 28);
+      }
+    }
+
+    // 下部グラデーション + ランクバッジ
+    const overlay = ctx.createLinearGradient(px, py + ph - 110, px, py + ph);
+    overlay.addColorStop(0, "rgba(7, 8, 12, 0)");
+    overlay.addColorStop(1, "rgba(7, 8, 12, 0.92)");
+    ctx.fillStyle = overlay;
+    ctx.fillRect(px, py + ph - 110, pw, 110);
+    ctx.restore();
+
+    if (entry) {
+      ctx.save();
+      drawRoundedRectPath(ctx, px + 12, py + 12, 92, 34, 999);
+      ctx.fillStyle = "rgba(7, 8, 12, 0.86)";
+      ctx.fill();
+      ctx.strokeStyle = borderColors[i];
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+      ctx.font = "800 17px 'Noto Sans JP', sans-serif";
+      ctx.fillStyle = borderColors[i];
+      ctx.textAlign = "center";
+      ctx.fillText(entry.rank != null ? `👑 ${entry.rank}位` : medals[i], px + 58, py + 35);
+      ctx.restore();
+
+      const titleStr = getDisplayTitle(entry.movie);
+      const shownTitle = titleStr.length > 14 ? titleStr.slice(0, 13) + "…" : titleStr;
+      ctx.textAlign = "left";
+      ctx.font = "700 20px 'Noto Sans JP', sans-serif";
+      ctx.fillStyle = "#ffffff";
+      ctx.fillText(shownTitle, px + 8, py + ph + 32);
+
+      ctx.font = "600 16px 'Inter', 'Noto Sans JP', sans-serif";
+      ctx.fillStyle = "#94a3b8";
+      const subTxt = `${entry.movie.release_year || ""}年${entry.rating ? ` · ★${entry.rating}` : ""}`;
+      ctx.fillText(subTxt, px + 8, py + ph + 56);
+    } else {
+      ctx.textAlign = "center";
+      ctx.font = "600 16px 'Noto Sans JP', sans-serif";
+      ctx.fillStyle = "#64748b";
+      ctx.fillText("未登録", px + pw / 2, py + ph + 34);
+    }
+  }
+
+  ctx.textAlign = "center";
+  ctx.font = "600 16px 'Inter', sans-serif";
+  ctx.fillStyle = "#64748b";
+  ctx.fillText("https://tekkame.github.io/movie/", W / 2, H - 46);
+}
+
+async function renderDnaExportCanvas() {
+  const canvas = document.getElementById("dna-export-canvas");
+  const noteEl = document.getElementById("dna-export-note");
+  const subEl = document.getElementById("dna-modal-subtitle");
+  if (!canvas || typeof V7.computeMovieDnaProfile !== "function") return;
+
+  const dna = V7.computeMovieDnaProfile(state.movies, state.watchMap);
+  state._lastDnaProfile = dna;
+  state._lastDnaPosters = [];
+
+  if (subEl) {
+    subEl.textContent = `${dna.dnaType.badge} ${dna.dnaType.name}（視聴 ${dna.totalWatched}本 / ★評価 ${dna.ratedCount}本）`;
+  }
+  if (noteEl) noteEl.textContent = "ポスター読み込み中...";
+
+  // 先にポスターなしで即時描画
+  drawDnaCardOnCanvas(canvas, dna, [], { skipPosters: true });
+
+  // CORS対応でポスターを取得して再描画
+  const posterUrls = [0, 1, 2].map((i) => dna.topRanked[i]?.movie?.poster_url || null);
+  const loaded = await Promise.all(posterUrls.map((u) => loadCorsSafeImage(u)));
+  state._lastDnaPosters = loaded;
+  drawDnaCardOnCanvas(canvas, dna, loaded, { skipPosters: false });
+
+  if (noteEl) {
+    const loadedCnt = loaded.filter(Boolean).length;
+    const expectedCnt = posterUrls.filter(Boolean).length;
+    noteEl.textContent =
+      expectedCnt > loadedCnt
+        ? "※一部ポスターはCORS制限のためタイトルカードで描画しています"
+        : "1080×1350px PNGで保存できます";
+  }
+}
+
+function openDnaCardModal() {
+  const modal = document.getElementById("dna-card-modal");
+  if (!modal) return;
+  if (!modal.open) modal.showModal();
+  renderDnaExportCanvas();
+}
+
+function downloadDnaCanvasPng() {
+  const canvas = document.getElementById("dna-export-canvas");
+  if (!canvas) return;
+  let dataUrl = null;
+  try {
+    dataUrl = canvas.toDataURL("image/png");
+  } catch {
+    // キャンバスがCORS汚染されていた場合はポスターなしで再描画して確実に保存
+    if (state._lastDnaProfile) {
+      drawDnaCardOnCanvas(canvas, state._lastDnaProfile, [], { skipPosters: true });
+      try {
+        dataUrl = canvas.toDataURL("image/png");
+      } catch {
+        dataUrl = null;
+      }
+    }
+  }
+  if (!dataUrl) {
+    showToast("画像の書き出しに失敗しました");
+    return;
+  }
+  const a = document.createElement("a");
+  a.href = dataUrl;
+  a.download = `movie-dna-${getTodayDateString()}.png`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  showToast("映画DNAカードを保存しました！");
 }
 
 function openAuthModal() {
@@ -2323,6 +2915,9 @@ function applyPreset(presetName) {
     document.getElementById("filter-watch").value = "unwatched";
     document.getElementById("filter-genre").value = "Horror|Thriller";
     state.presetGenres = ["Horror", "Thriller"];
+  } else if (presetName === "hidden_gems") {
+    document.getElementById("filter-watch").value = "unwatched";
+    document.getElementById("filter-sort").value = "match_desc";
   }
 
   updatePresetUI();
@@ -2461,9 +3056,42 @@ function getFilteredMovies() {
     : null;
 
   const userSignals = buildUserPreferenceSignals();
+  const allMatchMap = new Map();
+  for (const m of state.movies) {
+    if (!m || !m.imdb_id) continue;
+    const ms = computeMatchScore(m, state.tasteProfile, userSignals);
+    m._matchScore = ms;
+    allMatchMap.set(m.imdb_id, ms);
+  }
+
+  const hiddenGemBadgeMovies =
+    typeof V7.selectHiddenGems === "function"
+      ? V7.selectHiddenGems(state.movies, {
+          watchMap: state.watchMap,
+          tasteProfile: state.tasteProfile,
+          userSignals,
+          matchScoreMap: allMatchMap,
+          unwatchedOnly: false,
+        })
+      : [];
+  state._hiddenGemBadgeSet = new Set(hiddenGemBadgeMovies.map((m) => m.imdb_id));
+
+  const hiddenGemFilterIds =
+    state.activePreset === "hidden_gems" && typeof V7.selectHiddenGems === "function"
+      ? new Set(
+          V7.selectHiddenGems(state.movies, {
+            watchMap: state.watchMap,
+            tasteProfile: state.tasteProfile,
+            userSignals,
+            matchScoreMap: allMatchMap,
+            unwatchedOnly: true,
+          }).map((m) => m.imdb_id)
+        )
+      : null;
 
   const filtered = state.movies.filter((m) => {
     if (newlyEligibleIds && !newlyEligibleIds.has(m.imdb_id)) return false;
+    if (hiddenGemFilterIds && !hiddenGemFilterIds.has(m.imdb_id)) return false;
 
     if (state.activeDirector && !movieMatchesDirector(m, state.activeDirector)) return false;
     if (state.activeMoodTag) {
@@ -2553,11 +3181,6 @@ function getFilteredMovies() {
     }
     return true;
   });
-
-  // マッチ度をキャッシュ付与
-  for (const m of filtered) {
-    m._matchScore = computeMatchScore(m, state.tasteProfile, userSignals);
-  }
 
   filtered.sort((a, b) => {
     if (sort === "match_desc") {
@@ -2797,6 +3420,8 @@ function renderListRow(m) {
   const displayTitle = getDisplayTitle(m);
   const matchScore = m._matchScore != null ? m._matchScore : computeMatchScore(m);
   const isHighMatch = matchScore >= 85;
+  const isHiddenGem = Boolean(state._hiddenGemBadgeSet?.has(m.imdb_id));
+  const voteText = typeof V7.formatVoteCountJa === "function" ? V7.formatVoteCountJa(m.imdb_votes) : "";
   const catchcopyText = m.ai_catchcopy ? String(m.ai_catchcopy).trim() : "";
   const rowClasses = [
     "movie-list-row",
@@ -2816,12 +3441,13 @@ function renderListRow(m) {
         <div class="list-meta-line">
           <span class="list-year-rank">${m.release_year} · #${m.year_rank}</span>
           <span class="list-match-chip">マッチ ${matchScore}%</span>
+          ${isHiddenGem ? `<span class="badge badge-hidden-gem">💎隠れた名作</span>` : ""}
           ${personalRank != null ? `<span class="badge badge-personal-rank">🏆 歴代${personalRank}位</span>` : ""}
           ${flatrate.map((p) => `<span class="badge badge-flatrate">${escapeHtml(p)}</span>`).join("")}
         </div>
         <h2 class="list-title">${escapeHtml(displayTitle)}</h2>
         ${catchcopyText ? `<div class="card-catchcopy">${escapeHtml(catchcopyText)}</div>` : ""}
-        <div class="list-sub">${escapeHtml(m.title_en)}${m.runtime_minutes ? ` · ${m.runtime_minutes}分` : ""} · 総合 ${Number(m.composite_score).toFixed(1)}</div>
+        <div class="list-sub">${escapeHtml(m.title_en)}${m.runtime_minutes ? ` · ${m.runtime_minutes}分` : ""} · 総合 ${Number(m.composite_score).toFixed(1)}${voteText ? ` · 👥 ${escapeHtml(voteText)}` : ""}</div>
         ${renderMoodTags(m.mood_tags, 2, { compact: true })}
       </div>
       <div class="list-quick-col">
@@ -2834,7 +3460,10 @@ function renderListRow(m) {
 function renderMovies() {
   const list = getFilteredMovies();
   const grid = document.getElementById("movies-grid");
-  document.getElementById("results-count").textContent = `${list.length}本表示中（全${state.movies.length}本）`;
+  const rcEl = document.getElementById("results-count");
+  if (rcEl) {
+    rcEl.innerHTML = `<span class="rc-num">${list.length}</span><span class="rc-full">本表示中（全${state.movies.length}本）</span><span class="rc-short">/${state.movies.length}本</span>`;
+  }
   renderNewlyFlatrateBanner();
   renderDirectorDigBanner();
   renderMoodTagBanner(list.length);
@@ -2903,6 +3532,8 @@ function renderMovies() {
                       : m.selection_category;
       const matchScore = m._matchScore != null ? m._matchScore : computeMatchScore(m);
       const isHighMatch = matchScore >= 85;
+      const isHiddenGem = Boolean(state._hiddenGemBadgeSet?.has(m.imdb_id));
+      const voteText = typeof V7.formatVoteCountJa === "function" ? V7.formatVoteCountJa(m.imdb_votes) : "";
       const catchcopyText = m.ai_catchcopy ? String(m.ai_catchcopy).trim() : "";
 
       const ribbonHtml = isWatched
@@ -2918,6 +3549,7 @@ function renderMovies() {
           : "";
 
       const rankBadge = personalRank != null ? `<span class="badge badge-personal-rank">🏆 ${personalRank}位</span>` : "";
+      const gemBadge = isHiddenGem ? `<span class="badge badge-hidden-gem" title="投票数少なめ×高評価×高マッチ">💎隠れた名作</span>` : "";
 
       const cardClasses = [
         "movie-card",
@@ -2951,9 +3583,11 @@ function renderMovies() {
               <span class="metric-chip">IMDb ${m.imdb_rating ?? "-"}</span>
               ${m.metascore != null ? `<span class="metric-chip">Meta ${m.metascore}</span>` : ""}
               ${m.rt_score != null ? `<span class="metric-chip">RT ${m.rt_score}%</span>` : ""}
+              ${voteText ? `<span class="metric-chip metric-votes" title="IMDb投票数">👥 ${escapeHtml(voteText)}</span>` : ""}
             </div>
             ${renderMoodTags(m.mood_tags, 2)}
             <div class="providers-row">
+              ${gemBadge}
               ${rankBadge}
               ${flatrate.map((p) => `<span class="badge badge-flatrate">${escapeHtml(p)}</span>`).join("")}
               ${statusBadge}
@@ -3690,13 +4324,42 @@ function renderRankingView() {
       bannerEl.innerHTML = `
         <div class="ranking-banner-text">
           <span class="ranking-banner-badge">★5</span>
-          <span>未ランクの★5が <strong>${unrankedFiveStars.length}本</strong> あります</span>
+          <span>★5なのに未ランク <strong>${unrankedFiveStars.length}本</strong></span>
         </div>
-        <button id="start-batch-battle-btn" type="button" class="btn btn-primary">⚔️ まとめて順位を決める</button>
+        <button id="start-batch-battle-btn" type="button" class="btn btn-primary">⚔️ バトルで順位を決める</button>
       `;
     } else {
       bannerEl.classList.add("hidden");
       bannerEl.innerHTML = "";
+    }
+  }
+
+  const decadeTabsEl = document.getElementById("ranking-decade-tabs");
+  const decadeDefs = [
+    { key: "all", label: "全期間" },
+    { key: "2020s", label: "2020s" },
+    { key: "2010s", label: "2010s" },
+    { key: "2000s", label: "2000s" },
+    { key: "1990s", label: "1990s" },
+    { key: "1980s", label: "1980s" },
+    { key: "pre1980", label: "〜1979" },
+  ];
+  const filterByDec = (list, key) =>
+    typeof V7.filterRankingByDecade === "function" ? V7.filterRankingByDecade(list, key) : list;
+
+  if (decadeTabsEl) {
+    if (rankedList.length === 0) {
+      decadeTabsEl.innerHTML = "";
+      decadeTabsEl.classList.add("hidden");
+    } else {
+      decadeTabsEl.classList.remove("hidden");
+      decadeTabsEl.innerHTML = decadeDefs
+        .map((d) => {
+          const cnt = d.key === "all" ? rankedList.length : filterByDec(rankedList, d.key).length;
+          const active = state.rankingDecadeFilter === d.key;
+          return `<button type="button" class="ranking-decade-tab ${active ? "active" : ""}" data-ranking-decade="${escapeHtml(d.key)}" role="tab" aria-selected="${active}">${escapeHtml(d.label)} <span class="ranking-decade-cnt">(${cnt})</span></button>`;
+        })
+        .join("");
     }
   }
 
@@ -3715,21 +4378,138 @@ function renderRankingView() {
     return;
   }
 
-  listEl.innerHTML = rankedList
-    .map(({ movie: m, watch: w }, idx) => {
-      const displayRank = idx + 1;
-      const tierClass =
-        displayRank === 1 ? "rank-tier-1" : displayRank === 2 ? "rank-tier-2" : displayRank === 3 ? "rank-tier-3" : "rank-tier-other";
-      const rankText = displayRank === 1 ? "👑 1位" : `${displayRank}位`;
+  const displayedList = filterByDec(rankedList, state.rankingDecadeFilter);
+  const isAllPeriod = state.rankingDecadeFilter === "all";
+
+  if (displayedList.length === 0) {
+    listEl.innerHTML = `
+      <div class="ranking-empty-card">
+        <div class="ranking-empty-icon">🗓️</div>
+        <h3>この年代にランクインした作品はまだありません</h3>
+        <p>他の年代タブを選ぶか、「全期間」に戻して順位付けを行ってください。</p>
+        <button type="button" class="btn btn-secondary" data-ranking-decade="all">全期間を表示</button>
+      </div>
+    `;
+    return;
+  }
+
+  const top3 = displayedList.slice(0, 3);
+  const restList = displayedList.slice(3);
+
+  const buildActionButtons = (m, globalIdx) => {
+    const isFirstGlobal = globalIdx <= 0;
+    const isLastGlobal = globalIdx < 0 || globalIdx >= rankedList.length - 1;
+    const disableMove = !isAllPeriod;
+    return `
+      <div class="ranking-move-btns">
+        <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="up" data-imdb-id="${escapeHtml(m.imdb_id)}" ${disableMove || isFirstGlobal ? "disabled" : ""} title="${disableMove ? "全期間表示で上下入替可" : "1つ上へ"}">↑</button>
+        <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="down" data-imdb-id="${escapeHtml(m.imdb_id)}" ${disableMove || isLastGlobal ? "disabled" : ""} title="${disableMove ? "全期間表示で上下入替可" : "1つ下へ"}">↓</button>
+      </div>
+      <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="rebattle" data-imdb-id="${escapeHtml(m.imdb_id)}" title="2択バトルで順位を決め直す">⚔️ 再戦</button>
+      <button type="button" class="btn btn-ghost ranking-act-btn ranking-remove-btn" data-rank-action="remove" data-imdb-id="${escapeHtml(m.imdb_id)}" title="ランキングから外す（★評価は保持）">外す</button>
+    `;
+  };
+
+  const renderPodiumHtml = () => {
+    const heroItem = top3[0];
+    const m1 = heroItem.movie;
+    const w1 = heroItem.watch;
+    const globalIdx1 = rankedList.findIndex((x) => x.movie.imdb_id === m1.imdb_id);
+    const title1 = getDisplayTitle(m1);
+    const catch1 = m1.ai_catchcopy ? String(m1.ai_catchcopy).trim() : "";
+    const bgUrl1 = m1.backdrop_url ? String(m1.backdrop_url).trim() : (m1.poster_url ? String(m1.poster_url).trim() : "");
+    const flatrate1 = normalizeProviderList(m1.jp_providers?.flatrate).slice(0, 2);
+    const rank1Label = isAllPeriod ? "👑 歴代 1位" : `👑 年代1位（歴代${heroItem.rank}位）`;
+
+    const heroHtml = `
+      <article class="podium-card podium-gold ranking-hero-card" data-imdb-id="${escapeHtml(m1.imdb_id)}">
+        ${bgUrl1 ? `<img class="ranking-hero-backdrop" src="${escapeHtml(bgUrl1)}" alt="" loading="eager" onerror="this.style.display='none'" />` : ""}
+        <div class="ranking-hero-overlay"></div>
+        <div class="ranking-hero-inner">
+          <div class="ranking-hero-top-row">
+            <span class="podium-medal-badge podium-medal-gold">${escapeHtml(rank1Label)}</span>
+            ${w1.my_rating != null ? `<span class="ranking-star-pill">★${w1.my_rating}</span>` : ""}
+          </div>
+          <div class="ranking-hero-main">
+            <button type="button" class="ranking-hero-poster-btn" data-ranking-detail="${escapeHtml(m1.imdb_id)}" aria-label="${escapeHtml(title1)}の詳細を開く">
+              ${renderPosterImageOrFallback(m1, { variant: "thumb", loading: "eager" })}
+            </button>
+            <div class="ranking-hero-info" data-ranking-detail="${escapeHtml(m1.imdb_id)}">
+              <h3 class="ranking-hero-title">${escapeHtml(title1)}</h3>
+              ${catch1 ? `<p class="ranking-hero-catchcopy">${escapeHtml(catch1)}</p>` : ""}
+              <div class="ranking-hero-meta">${m1.release_year}年${m1.director ? ` · 監督: ${escapeHtml(m1.director)}` : ""}${m1.runtime_minutes ? ` · ${m1.runtime_minutes}分` : ""}</div>
+              <div class="ranking-row-chips">
+                ${(w1.impression_tags || []).map((t) => `<span class="ranking-imp-chip">${escapeHtml(t)}</span>`).join("")}
+                ${flatrate1.map((p) => `<span class="badge badge-flatrate">${escapeHtml(p)}</span>`).join("")}
+              </div>
+            </div>
+          </div>
+          <div class="ranking-hero-actions">
+            ${buildActionButtons(m1, globalIdx1)}
+          </div>
+        </div>
+      </article>
+    `;
+
+    const subPodiumHtml = top3
+      .slice(1)
+      .map((item, subIdx) => {
+        const displayRank = subIdx + 2;
+        const m = item.movie;
+        const w = item.watch;
+        const globalIdx = rankedList.findIndex((x) => x.movie.imdb_id === m.imdb_id);
+        const tierCls = displayRank === 2 ? "podium-silver" : "podium-bronze";
+        const medalCls = displayRank === 2 ? "podium-medal-silver" : "podium-medal-bronze";
+        const medalText = displayRank === 2
+          ? (isAllPeriod ? "🥈 2位" : `🥈 年代2位（歴代${item.rank}位）`)
+          : (isAllPeriod ? "🥉 3位" : `🥉 年代3位（歴代${item.rank}位）`);
+        const displayTitle = getDisplayTitle(m);
+        const catchText = m.ai_catchcopy ? String(m.ai_catchcopy).trim() : "";
+        const flatrate = normalizeProviderList(m.jp_providers?.flatrate).slice(0, 2);
+        return `
+          <article class="podium-card ${tierCls}" data-imdb-id="${escapeHtml(m.imdb_id)}">
+            <div class="podium-card-head">
+              <span class="podium-medal-badge ${medalCls}">${escapeHtml(medalText)}</span>
+              ${w.my_rating != null ? `<span class="ranking-star-pill">★${w.my_rating}</span>` : ""}
+            </div>
+            <div class="podium-card-body">
+              <button type="button" class="ranking-thumb-btn" data-ranking-detail="${escapeHtml(m.imdb_id)}" aria-label="${escapeHtml(displayTitle)}の詳細を開く">
+                ${renderPosterImageOrFallback(m, { variant: "thumb" })}
+              </button>
+              <div class="podium-card-info" data-ranking-detail="${escapeHtml(m.imdb_id)}">
+                <h3 class="podium-card-title">${escapeHtml(displayTitle)}</h3>
+                ${catchText ? `<div class="podium-card-catch">${escapeHtml(catchText)}</div>` : ""}
+                <div class="ranking-row-meta">${m.release_year}年${m.director ? ` / ${escapeHtml(m.director)}` : ""}</div>
+                <div class="ranking-row-chips">
+                  ${flatrate.map((p) => `<span class="badge badge-flatrate">${escapeHtml(p)}</span>`).join("")}
+                </div>
+              </div>
+            </div>
+            <div class="podium-card-actions">
+              ${buildActionButtons(m, globalIdx)}
+            </div>
+          </article>
+        `;
+      })
+      .join("");
+
+    return `<div class="ranking-podium">${heroHtml}${subPodiumHtml}</div>`;
+  };
+
+  const restHtml = restList
+    .map((item, idx) => {
+      const displayRank = idx + 4;
+      const m = item.movie;
+      const w = item.watch;
+      const globalIdx = rankedList.findIndex((x) => x.movie.imdb_id === m.imdb_id);
+      const rankText = isAllPeriod ? `${displayRank}位` : `${displayRank}位 (歴代${item.rank})`;
       const flatrate = normalizeProviderList(m.jp_providers?.flatrate).slice(0, 2);
       const displayTitle = getDisplayTitle(m);
       const tags = w.impression_tags || [];
-      const isFirst = idx === 0;
-      const isLast = idx === rankedList.length - 1;
 
       return `
-        <article class="ranking-row ${tierClass}" data-imdb-id="${escapeHtml(m.imdb_id)}">
-          <div class="ranking-rank-badge ${tierClass}">${rankText}</div>
+        <article class="ranking-row rank-tier-other" data-imdb-id="${escapeHtml(m.imdb_id)}">
+          <div class="ranking-rank-badge rank-tier-other">${escapeHtml(rankText)}</div>
           <button type="button" class="ranking-thumb-btn" data-ranking-detail="${escapeHtml(m.imdb_id)}" aria-label="${escapeHtml(displayTitle)}の詳細を開く">
             ${renderPosterImageOrFallback(m, { variant: "thumb" })}
           </button>
@@ -3745,17 +4525,14 @@ function renderRankingView() {
             </div>
           </div>
           <div class="ranking-row-actions">
-            <div class="ranking-move-btns">
-              <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="up" data-imdb-id="${escapeHtml(m.imdb_id)}" ${isFirst ? "disabled" : ""} title="1つ上へ">↑</button>
-              <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="down" data-imdb-id="${escapeHtml(m.imdb_id)}" ${isLast ? "disabled" : ""} title="1つ下へ">↓</button>
-            </div>
-            <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="rebattle" data-imdb-id="${escapeHtml(m.imdb_id)}" title="2択バトルで順位を決め直す">⚔️ 再戦</button>
-            <button type="button" class="btn btn-ghost ranking-act-btn ranking-remove-btn" data-rank-action="remove" data-imdb-id="${escapeHtml(m.imdb_id)}" title="ランキングから外す（★評価は保持）">外す</button>
+            ${buildActionButtons(m, globalIdx)}
           </div>
         </article>
       `;
     })
     .join("");
+
+  listEl.innerHTML = `${renderPodiumHtml()}${restHtml}`;
   attachPosterErrorHandlers(listEl);
 }
 
@@ -4054,6 +4831,8 @@ function openMovieModal(imdbId) {
   const displayTitle = getDisplayTitle(m);
   const modalFlatrate = normalizeProviderList(jp.flatrate);
   const modalRent = normalizeProviderList(jp.rent);
+  const voteText = typeof V7.formatVoteCountJa === "function" ? V7.formatVoteCountJa(m.imdb_votes) : "";
+  const isHiddenGem = Boolean(state._hiddenGemBadgeSet?.has(m.imdb_id));
 
   const modalBody = document.getElementById("modal-body");
   modalBody.innerHTML = `
@@ -4075,9 +4854,10 @@ function openMovieModal(imdbId) {
         <div>
           <div class="metrics-row">
             <span class="metric-chip metric-match">自分マッチ度 ${matchScore}%</span>
+            ${isHiddenGem ? `<span class="metric-chip metric-hidden-gem">💎 隠れた名作</span>` : ""}
             ${currentRank != null ? `<span class="metric-chip metric-rank">🏆 歴代 ${currentRank}位</span>` : ""}
             <span class="metric-chip">総合 ${Number(m.composite_score).toFixed(1)}点</span>
-            <span class="metric-chip">IMDb ${m.imdb_rating ?? "-"}</span>
+            <span class="metric-chip">IMDb ${m.imdb_rating ?? "-"}${voteText ? ` (👥 ${escapeHtml(voteText)})` : ""}</span>
             <span class="metric-chip">Metascore ${m.metascore ?? "-"}</span>
             <span class="metric-chip">RT ${m.rt_score != null ? `${m.rt_score}%` : "-"}</span>
             <span class="metric-chip">${escapeHtml(m.selection_category)}</span>
@@ -4470,11 +5250,11 @@ async function handleCopyTasteData() {
   const text = buildTasteExportText();
   const ok = await copyTextToClipboard(text);
   if (ok) {
-    const orig = btn.textContent;
-    btn.textContent = "✅ コピーしました！";
+    const origHtml = btn.innerHTML;
+    btn.innerHTML = `<span class="btn-label-full">✅ コピーしました！</span><span class="btn-label-short">✅</span>`;
     showToast("好みデータ（AI相談用プロンプト）をクリップボードにコピーしました！");
     setTimeout(() => {
-      btn.textContent = orig;
+      btn.innerHTML = origHtml;
     }, 2000);
   } else {
     alert("クリップボードへのコピーに失敗しました。ブラウザの権限を確認してください。");
@@ -4567,23 +5347,30 @@ function bindEvents() {
     }
   });
 
-  document.getElementById("newly-flatrate-banner")?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-newly-action]");
-    if (!btn) return;
-    const action = btn.dataset.newlyAction;
-    if (action === "dismiss") {
-      state.newlyFlatrateBannerDismissed = true;
-      state.newlyFlatrateFilterActive = false;
-      renderMovies();
+  document.getElementById("monthly-top5-strip")?.addEventListener("click", (e) => {
+    const toggleBtn = e.target.closest("[data-monthly-toggle]");
+    if (toggleBtn) {
+      const cur =
+        state.isMonthlyTop5Expanded != null
+          ? Boolean(state.isMonthlyTop5Expanded)
+          : (typeof window !== "undefined" ? window.innerWidth > 640 : false);
+      state.isMonthlyTop5Expanded = !cur;
+      renderMonthlyTop5Strip();
       return;
     }
-    if (action === "filter") {
+    const newlyBtn = e.target.closest("[data-newly-action]");
+    if (newlyBtn && newlyBtn.dataset.newlyAction === "filter") {
       state.newlyFlatrateFilterActive = !state.newlyFlatrateFilterActive;
       if (state.newlyFlatrateFilterActive) {
         clearActivePreset();
         setActiveMainView("browse");
       }
       renderMovies();
+      return;
+    }
+    const openBtn = e.target.closest("[data-monthly-open]");
+    if (openBtn) {
+      openMovieModal(openBtn.dataset.monthlyOpen);
     }
   });
 
@@ -4603,9 +5390,19 @@ function bindEvents() {
   const rankingView = document.getElementById("ranking-view");
   if (rankingView) {
     rankingView.addEventListener("click", (e) => {
+      if (e.target.closest("#open-dna-modal-ranking-btn")) {
+        openDnaCardModal();
+        return;
+      }
       const subTab = e.target.closest(".ranking-subtab[data-ranking-tab]");
       if (subTab) {
         switchRankingTab(subTab.dataset.rankingTab);
+        return;
+      }
+      const decadeTab = e.target.closest("[data-ranking-decade]");
+      if (decadeTab) {
+        state.rankingDecadeFilter = decadeTab.dataset.rankingDecade || "all";
+        renderRankingView();
         return;
       }
       const logYearBtn = e.target.closest("[data-log-year]");
@@ -4639,6 +5436,11 @@ function bindEvents() {
   document.getElementById("toggle-unknown-watched-date")?.addEventListener("change", (e) => {
     setUnknownWatchedDatePref(Boolean(e.target.checked), { persist: true });
   });
+  document.getElementById("toggle-unknown-watched-date-mobile")?.addEventListener("change", (e) => {
+    setUnknownWatchedDatePref(Boolean(e.target.checked), { persist: true });
+  });
+
+  document.getElementById("dna-download-btn")?.addEventListener("click", downloadDnaCanvasPng);
 
   const battleModalBody = document.getElementById("battle-modal-body");
   if (battleModalBody) {
@@ -4725,6 +5527,11 @@ function bindEvents() {
   const tastePanel = document.getElementById("taste-guide-panel");
   if (tastePanel) {
     tastePanel.addEventListener("click", (e) => {
+      if (e.target.closest("#open-dna-modal-taste-btn")) {
+        openDnaCardModal();
+        return;
+      }
+
       const recBtn = e.target.closest("[data-open-movie]");
       if (recBtn) {
         openMovieModal(recBtn.dataset.openMovie);
@@ -5174,6 +5981,68 @@ function renderConstellationJumpChips() {
     .join("");
 }
 
+function renderConstellationConquestSection() {
+  const container = document.getElementById("constellation-conquest-section");
+  if (!container) return;
+  const areas = state.constellation.gridAreas || [];
+  const stars = state.constellation.stars || [];
+  if (areas.length === 0 || stars.length === 0 || typeof V7.computeConstellationConquest !== "function") {
+    container.innerHTML = "";
+    return;
+  }
+
+  const conquest = V7.computeConstellationConquest(areas, stars, state.watchMap);
+  const rowsHtml = conquest.areas
+    .filter((a) => a.totalCount > 0)
+    .map((area) => {
+      return `
+        <button type="button" class="const-conq-row" data-const-area-index="${area.index}" title="${escapeHtml(area.label)} (${area.watchedCount}/${area.totalCount})">
+          <div class="const-conq-row-top">
+            <span class="const-conq-label">${escapeHtml(area.label)}</span>
+            <span class="const-conq-pct">${area.conquestPct}%制覇</span>
+          </div>
+          <div class="const-conq-track">
+            <div class="const-conq-fill" style="width:${area.conquestPct}%;background:rgb(${escapeHtml(area.nebulaRgb || "56, 189, 248")})"></div>
+          </div>
+        </button>
+      `;
+    })
+    .join("");
+
+  container.innerHTML = `
+    <div class="const-conq-header">
+      <div class="const-conq-title-wrap">
+        <h3 class="const-conq-title">🗺️ 星座エリア制覇率</h3>
+        <span class="const-conq-overall">全体 ${conquest.overallPct}% (${conquest.overallWatched}/${conquest.overallTotal})</span>
+      </div>
+      <button id="constellation-unexplored-btn" type="button" class="btn btn-secondary btn-sm const-unexplored-btn">🧭 未踏エリアから一本</button>
+    </div>
+    <div class="const-conq-grid">${rowsHtml}</div>
+  `;
+}
+
+function jumpToUnexploredConstellationArea() {
+  if (typeof V7.pickUnexploredAreaMovie !== "function") return;
+  const filteredSet = buildConstellationFilteredIdSet();
+  const hasFilterConstraints =
+    state.constellation.mySubsOnly ||
+    (filteredSet && filteredSet.size < state.movies.length);
+  const allowedIdSet = hasFilterConstraints ? filteredSet : null;
+
+  const pick = V7.pickUnexploredAreaMovie(
+    state.constellation.gridAreas,
+    state.constellation.stars,
+    state.watchMap,
+    { allowedIdSet }
+  );
+  if (!pick || !pick.star) {
+    showToast("すべての星座エリアを制覇済みです！🎉");
+    return;
+  }
+  selectConstellationOrigin(pick.star.imdb_id, { focus: true, animate: true });
+  showToast(`🧭 ${pick.area.label}（${pick.area.conquestPct}%制覇）から『${getDisplayTitle(pick.movie)}』を選択`);
+}
+
 function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
   const originEl = document.getElementById("constellation-origin-card");
   const nearbyEl = document.getElementById("constellation-nearby-list");
@@ -5185,6 +6054,8 @@ function renderConstellationDiscoveryPanel(originStar, nearbyPicks) {
       ? "✨ すぐ隣のマッチ85%以上・未視聴おすすめ（5本）"
       : "✨ すぐ隣にある未視聴の激似おすすめ（5本）";
   }
+
+  renderConstellationConquestSection();
 
   if (!originStar || !originStar.movie) {
     originEl.innerHTML = `<div class="const-origin-empty">夜空の星または上の「★5 周辺ジャンプ」から映画を選ぶと、すぐ隣にある未視聴の激似おすすめ5本と星座ラインが表示されます。</div>`;
@@ -5368,6 +6239,9 @@ function drawConstellationCanvas() {
   }
 
   const areas = state.constellation.gridAreas || [];
+  const baseFontSize = isCompactStage ? 11 : 12;
+  const labelCandidatesToLayout = [];
+
   for (const area of areas) {
     const centerPt = projectMapCoordToScreen(area.centerX, area.centerY, width, height);
     const tl = projectMapCoordToScreen(area.xMin, area.yMin, width, height);
@@ -5386,43 +6260,49 @@ function drawConstellationCanvas() {
     ctx.fill();
 
     if (area.label && centerPt.x > -140 && centerPt.x < width + 140 && centerPt.y > -80 && centerPt.y < height + 80) {
-      ctx.save();
-      ctx.font = isCompactStage
-        ? "700 11px 'Noto Sans JP', sans-serif"
-        : "700 12px 'Noto Sans JP', sans-serif";
-      ctx.textAlign = "center";
-      ctx.textBaseline = "middle";
+      ctx.font = `700 ${baseFontSize}px 'Noto Sans JP', sans-serif`;
       const labelWidth = ctx.measureText(area.label).width;
-      const pos = typeof V7.computeNebulaAreaLabelPosition === "function"
-        ? V7.computeNebulaAreaLabelPosition(centerPt.x, centerPt.y, labelWidth, width, height, {
-            safeLeft: safeLeftMargin,
-            safeRight: safeRightMargin,
-            safeTop: safeTopMargin,
-            safeBottom: safeBottomMargin,
-            legendRight: legendSafeRight,
-            legendBottom: legendSafeBottom,
-            tooltipRight: tooltipSafeRight,
-            tooltipTop: tooltipSafeTop,
-          })
-        : (() => {
-            const halfW = labelWidth / 2;
-            const minX = Math.min(width * 0.5, safeLeftMargin + halfW);
-            const maxX = Math.max(minX, width - safeRightMargin - halfW);
-            const x = Math.max(minX, Math.min(maxX, centerPt.x));
-            const minYBase = x - halfW < legendSafeRight
-              ? Math.max(safeTopMargin, legendSafeBottom)
-              : safeTopMargin;
-            const maxYBase = tooltipSafeRight > 0 && x - halfW < tooltipSafeRight
-              ? Math.max(minYBase, tooltipSafeTop)
-              : Math.max(minYBase, height - safeBottomMargin);
-            const y = Math.max(minYBase, Math.min(maxYBase, centerPt.y));
-            return { x, y };
-          })();
-
-      ctx.fillStyle = "rgba(210, 230, 255, 0.30)";
-      ctx.fillText(area.label, pos.x, pos.y);
-      ctx.restore();
+      labelCandidatesToLayout.push({
+        id: area.index,
+        rawX: centerPt.x,
+        rawY: centerPt.y,
+        label: area.label,
+        labelWidth,
+        labelHeight: baseFontSize + 4,
+      });
     }
+  }
+
+  const labelOpts = {
+    safeLeft: safeLeftMargin,
+    safeRight: safeRightMargin,
+    safeTop: safeTopMargin,
+    safeBottom: safeBottomMargin,
+    legendRight: legendSafeRight,
+    legendBottom: legendSafeBottom,
+    tooltipRight: tooltipSafeRight,
+    tooltipTop: tooltipSafeTop,
+  };
+  const placedNebulaLabels =
+    typeof V7.layoutNebulaAreaLabels === "function"
+      ? V7.layoutNebulaAreaLabels(labelCandidatesToLayout, width, height, labelOpts)
+      : labelCandidatesToLayout.map((item) => {
+          const pos =
+            typeof V7.computeNebulaAreaLabelPosition === "function"
+              ? V7.computeNebulaAreaLabelPosition(item.rawX, item.rawY, item.labelWidth, width, height, labelOpts)
+              : { x: item.rawX, y: item.rawY };
+          return { ...item, x: pos.x, y: pos.y, text: item.label, fontScale: 1 };
+        });
+
+  for (const placed of placedNebulaLabels) {
+    ctx.save();
+    const scaledSize = Math.max(9, Math.round(baseFontSize * (placed.fontScale || 1)));
+    ctx.font = `700 ${scaledSize}px 'Noto Sans JP', sans-serif`;
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "rgba(210, 230, 255, 0.30)";
+    ctx.fillText(placed.text || placed.label, placed.x, placed.y);
+    ctx.restore();
   }
 
   const stars = state.constellation.stars || [];
@@ -5796,6 +6676,27 @@ function bindConstellationCanvasEvents() {
 
   if (discoveryPanel) {
     discoveryPanel.addEventListener("click", (e) => {
+      if (e.target.closest("#constellation-unexplored-btn")) {
+        jumpToUnexploredConstellationArea();
+        return;
+      }
+      const areaBtn = e.target.closest("[data-const-area-index]");
+      if (areaBtn) {
+        const idx = Number(areaBtn.dataset.constAreaIndex);
+        const area = (state.constellation.gridAreas || []).find((a) => a.index === idx);
+        if (area) {
+          const starById = new Map((state.constellation.stars || []).map((s) => [s.imdb_id, s]));
+          const unwatched = (area.starIds || [])
+            .map((id) => starById.get(id))
+            .filter((s) => s && !s.isWatched)
+            .sort((a, b) => (b.matchScore || 0) - (a.matchScore || 0));
+          const targetStar = unwatched[0] || (area.starIds || []).map((id) => starById.get(id)).find(Boolean);
+          if (targetStar) {
+            selectConstellationOrigin(targetStar.imdb_id, { focus: true, animate: true });
+          }
+        }
+        return;
+      }
       const chainBtn = e.target.closest("[data-const-chain]");
       if (chainBtn) {
         e.stopPropagation();

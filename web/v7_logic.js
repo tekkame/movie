@@ -297,6 +297,8 @@
         }
         ranked.sort((a, b) => b.score - a.score || b.count - a.count || a.key.localeCompare(b.key));
 
+        const watchedCount = cellStars.reduce((acc, s) => acc + (s?.isWatched ? 1 : 0), 0);
+        const totalCount = cellStars.length;
         cells.push({
           col,
           row,
@@ -307,7 +309,10 @@
           yMax,
           centerX: (xMin + xMax) / 2,
           centerY: (yMin + yMax) / 2,
-          starCount: cellStars.length,
+          starCount: totalCount,
+          watchedCount,
+          conquestPct: totalCount > 0 ? Math.round((watchedCount / totalCount) * 100) : 0,
+          starIds: cellStars.map((s) => s.imdb_id).filter(Boolean),
           ranked,
           nebulaRgb: CONSTELLATION_NEBULA_PALETTE[(row * cols + col) % CONSTELLATION_NEBULA_PALETTE.length],
         });
@@ -389,6 +394,102 @@
     return cells.sort((a, b) => a.index - b.index);
   }
 
+  function computeConstellationConquest(gridAreas, stars = [], watchMap = {}) {
+    const areaList = Array.isArray(gridAreas) ? gridAreas : [];
+    const starById = new Map((Array.isArray(stars) ? stars : []).map((s) => [s.imdb_id, s]));
+    const isStarWatched = (starId) => {
+      const s = starById.get(starId);
+      if (s && s.isWatched) return true;
+      const w = watchMap?.[starId];
+      return Boolean(w && (w.status === "watched" || w.my_rating != null));
+    };
+
+    let overallWatched = 0;
+    let overallTotal = 0;
+    const areas = areaList.map((area) => {
+      const ids = Array.isArray(area.starIds) ? area.starIds : [];
+      const total = ids.length > 0 ? ids.length : Number(area.starCount || 0);
+      const watched = ids.length > 0 ? ids.reduce((acc, id) => acc + (isStarWatched(id) ? 1 : 0), 0) : Number(area.watchedCount || 0);
+      const rate = total > 0 ? watched / total : 0;
+      const pct = total > 0 ? Math.round(rate * 100) : 0;
+      overallWatched += watched;
+      overallTotal += total;
+      return {
+        ...area,
+        totalCount: total,
+        watchedCount: watched,
+        unwatchedCount: Math.max(0, total - watched),
+        conquestRate: rate,
+        conquestPct: pct,
+      };
+    });
+
+    const overallPct = overallTotal > 0 ? Math.round((overallWatched / overallTotal) * 100) : 0;
+    return {
+      areas,
+      overallWatched,
+      overallTotal,
+      overallPct,
+    };
+  }
+
+  function pickUnexploredAreaMovie(gridAreas, stars = [], watchMap = {}, options = {}) {
+    const conquest = computeConstellationConquest(gridAreas, stars, watchMap);
+    const starById = new Map((Array.isArray(stars) ? stars : []).map((s) => [s.imdb_id, s]));
+    const allowedIdSet = options?.allowedIdSet instanceof Set ? options.allowedIdSet : null;
+
+    const isUnwatched = (s) => {
+      if (!s || !s.imdb_id) return false;
+      if (s.isWatched) return false;
+      const w = watchMap?.[s.imdb_id];
+      return !(w && (w.status === "watched" || w.my_rating != null));
+    };
+
+    const candidatesByArea = [];
+    for (const area of conquest.areas) {
+      if (area.totalCount <= 0) continue;
+      const ids = Array.isArray(area.starIds) ? area.starIds : [];
+      let unwatchedStars = ids.map((id) => starById.get(id)).filter((s) => isUnwatched(s));
+      if (unwatchedStars.length === 0) {
+        unwatchedStars = (stars || []).filter((s) => {
+          if (!isUnwatched(s)) return false;
+          return (
+            s.mapX >= area.xMin &&
+            s.mapX <= area.xMax &&
+            s.mapY >= area.yMin &&
+            s.mapY <= area.yMax
+          );
+        });
+      }
+      if (unwatchedStars.length === 0) continue;
+      if (allowedIdSet) {
+        const filtered = unwatchedStars.filter((s) => allowedIdSet.has(s.imdb_id));
+        if (filtered.length > 0) unwatchedStars = filtered;
+      }
+      unwatchedStars.sort(
+        (a, b) =>
+          (b.matchScore || 0) - (a.matchScore || 0) ||
+          Number(b.movie?.composite_score || 0) - Number(a.movie?.composite_score || 0) ||
+          String(a.imdb_id).localeCompare(String(b.imdb_id))
+      );
+      candidatesByArea.push({
+        area,
+        star: unwatchedStars[0],
+        movie: unwatchedStars[0].movie || unwatchedStars[0],
+      });
+    }
+
+    if (candidatesByArea.length === 0) return null;
+    candidatesByArea.sort(
+      (a, b) =>
+        a.area.conquestRate - b.area.conquestRate ||
+        b.area.unwatchedCount - a.area.unwatchedCount ||
+        (b.star.matchScore || 0) - (a.star.matchScore || 0) ||
+        a.area.index - b.area.index
+    );
+    return candidatesByArea[0];
+  }
+
   function computeNebulaAreaLabelPosition(
     rawX,
     rawY,
@@ -422,6 +523,106 @@
     const y = clampNum(rawY, minY, maxY);
 
     return { x, y };
+  }
+
+  function abbreviateNebulaLabel(label) {
+    const s = String(label || "").trim();
+    if (!s) return "";
+    const parts = s.split("・");
+    if (parts.length > 1) {
+      const head = parts[0].trim();
+      return head.endsWith("圏") || head.endsWith("星域") ? head : `${head}圏`;
+    }
+    if (s.length > 6) {
+      return s.slice(0, 5) + "…";
+    }
+    return s;
+  }
+
+  function layoutNebulaAreaLabels(items, width, height, options = {}) {
+    const list = Array.isArray(items) ? items : [];
+    const padX = Number(options.padX ?? 6);
+    const padY = Number(options.padY ?? 4);
+    const placed = [];
+
+    const makeBox = (cx, cy, w, h) => ({
+      x1: cx - w / 2 - padX,
+      y1: cy - h / 2 - padY,
+      x2: cx + w / 2 + padX,
+      y2: cy + h / 2 + padY,
+    });
+    const boxesOverlap = (a, b) => !(a.x2 <= b.x1 || a.x1 >= b.x2 || a.y2 <= b.y1 || a.y1 >= b.y2);
+
+    const verticalOffsets = [0, 18, -18, 34, -34, 52, -52, 72, -72, 92, -92];
+    const results = [];
+
+    for (const item of list) {
+      const fullLabel = String(item.label || "");
+      const baseW = Math.max(10, Number(item.labelWidth || fullLabel.length * 11));
+      const baseH = Math.max(10, Number(item.labelHeight || 14));
+
+      const variants = [
+        { text: fullLabel, width: baseW, height: baseH, fontScale: 1.0 },
+        { text: fullLabel, width: baseW * 0.85, height: baseH * 0.85, fontScale: 0.85 },
+      ];
+      const abbr = abbreviateNebulaLabel(fullLabel);
+      if (abbr && abbr !== fullLabel) {
+        const ratio = Math.max(0.42, abbr.length / Math.max(1, fullLabel.length));
+        variants.push({ text: abbr, width: baseW * ratio * 0.9, height: baseH * 0.88, fontScale: 0.88 });
+      }
+
+      let chosen = null;
+      for (const variant of variants) {
+        for (const dy of verticalOffsets) {
+          const candPos = computeNebulaAreaLabelPosition(
+            item.rawX,
+            item.rawY + dy,
+            variant.width,
+            width,
+            height,
+            options
+          );
+          const candBox = makeBox(candPos.x, candPos.y, variant.width, variant.height);
+          if (!placed.some((p) => boxesOverlap(candBox, p))) {
+            chosen = {
+              ...item,
+              x: candPos.x,
+              y: candPos.y,
+              text: variant.text,
+              fontScale: variant.fontScale,
+              bbox: candBox,
+            };
+            break;
+          }
+        }
+        if (chosen) break;
+      }
+
+      if (!chosen) {
+        const lastV = variants[variants.length - 1];
+        const fallbackPos = computeNebulaAreaLabelPosition(
+          item.rawX,
+          item.rawY,
+          lastV.width,
+          width,
+          height,
+          options
+        );
+        chosen = {
+          ...item,
+          x: fallbackPos.x,
+          y: fallbackPos.y,
+          text: lastV.text,
+          fontScale: lastV.fontScale,
+          bbox: makeBox(fallbackPos.x, fallbackPos.y, lastV.width, lastV.height),
+        };
+      }
+
+      placed.push(chosen.bbox);
+      results.push(chosen);
+    }
+
+    return results;
   }
 
   function selectConstellationNearbyUnwatched(originMovie, allMovies, watchMap = {}, options = {}) {
@@ -687,12 +888,21 @@
 
     const genreWeights =
       profile.genre_weights && typeof profile.genre_weights === "object" ? profile.genre_weights : {};
+    const genreWeightVals = Object.values(genreWeights)
+      .map(Number)
+      .filter((v) => Number.isFinite(v));
+    const isLegacyMultiplierFormat =
+      profile.genre_weight_format === "multiplier" ||
+      (profile.genre_weight_format !== "additive" &&
+        genreWeightVals.length > 0 &&
+        genreWeightVals.every((v) => v >= 0.5 && v <= 2.0) &&
+        !genreWeightVals.some((v) => v <= 0));
     const movieGenres = Array.isArray(movie.genres) ? movie.genres : [];
     const matchedGenreVals = [];
     for (const g of movieGenres) {
       if (genreWeights[g] != null && !Number.isNaN(Number(genreWeights[g]))) {
         const val = Number(genreWeights[g]);
-        if (val > 0 && val <= 2.0 && !Number.isInteger(val)) {
+        if (isLegacyMultiplierFormat) {
           matchedGenreVals.push((val - 1.0) * 15);
         } else {
           matchedGenreVals.push(val);
@@ -852,6 +1062,455 @@
     return out;
   }
 
+  function formatVoteCountJa(votes) {
+    const n = Number(votes);
+    if (!Number.isFinite(n) || n <= 0) return "";
+    if (n >= 10000) {
+      const man = n / 10000;
+      const rounded = man >= 100 ? Math.round(man) : Math.round(man * 10) / 10;
+      return `${String(rounded).replace(/\.0$/, "")}万票`;
+    }
+    return `${Math.round(n).toLocaleString("en-US")}票`;
+  }
+
+  function getHiddenGemDecadeCutoffs(movies, percentile = 0.35) {
+    const list = Array.isArray(movies) ? movies : [];
+    const pct = clampNum(Number(percentile ?? 0.35), 0.05, 0.95);
+    const byDecade = new Map();
+    for (const m of list) {
+      if (!m || m.imdb_votes == null) continue;
+      const votes = Number(m.imdb_votes);
+      if (!Number.isFinite(votes) || votes <= 0) continue;
+      const year = Number(m.release_year || 2000);
+      const decade = Math.floor(year / 10) * 10;
+      if (!byDecade.has(decade)) byDecade.set(decade, []);
+      byDecade.get(decade).push(votes);
+    }
+    const cutoffs = {};
+    for (const [decade, arr] of byDecade.entries()) {
+      arr.sort((a, b) => a - b);
+      const idx = Math.min(arr.length - 1, Math.max(0, Math.floor((arr.length - 1) * pct)));
+      cutoffs[decade] = arr[idx];
+    }
+    return cutoffs;
+  }
+
+  function selectHiddenGems(movies, opts = {}) {
+    const list = Array.isArray(movies) ? movies : [];
+    const watchMap = opts.watchMap || {};
+    const tasteProfile = opts.tasteProfile || {};
+    const userSignals = opts.userSignals || null;
+    const matchScoreMap = opts.matchScoreMap instanceof Map ? opts.matchScoreMap : null;
+    const votePercentile = opts.votePercentile != null ? Number(opts.votePercentile) : 0.35;
+    const minImdbRating = opts.minImdbRating != null ? Number(opts.minImdbRating) : 7.2;
+    const minMetascore = opts.minMetascore != null ? Number(opts.minMetascore) : 70;
+    const minMatchScore = opts.minMatchScore != null ? Number(opts.minMatchScore) : 75;
+    const unwatchedOnly = opts.unwatchedOnly !== false;
+    const cutoffs = opts.cutoffs || getHiddenGemDecadeCutoffs(list, votePercentile);
+
+    const scored = [];
+    for (const m of list) {
+      if (!m || !m.imdb_id) continue;
+      if (unwatchedOnly) {
+        const w = watchMap?.[m.imdb_id];
+        if (w && (w.status === "watched" || w.my_rating != null)) continue;
+      }
+      const votes = m.imdb_votes != null ? Number(m.imdb_votes) : NaN;
+      if (!Number.isFinite(votes) || votes <= 0) continue;
+      const decade = Math.floor(Number(m.release_year || 2000) / 10) * 10;
+      const cutoff = cutoffs[decade];
+      if (cutoff == null || votes > cutoff) continue;
+
+      const imdbOk = m.imdb_rating != null && Number(m.imdb_rating) >= minImdbRating;
+      const metaOk = m.metascore != null && Number(m.metascore) >= minMetascore;
+      if (!imdbOk && !metaOk) continue;
+
+      const matchScore =
+        matchScoreMap && matchScoreMap.has(m.imdb_id)
+          ? Number(matchScoreMap.get(m.imdb_id))
+          : m._matchScore != null
+            ? Number(m._matchScore)
+            : computeMatchScore(m, tasteProfile, userSignals);
+      if (!Number.isFinite(matchScore) || matchScore < minMatchScore) continue;
+
+      scored.push({ movie: m, matchScore, votes });
+    }
+
+    scored.sort(
+      (a, b) =>
+        b.matchScore - a.matchScore ||
+        Number(b.movie.imdb_rating || 0) - Number(a.movie.imdb_rating || 0) ||
+        Number(b.movie.composite_score || 0) - Number(a.movie.composite_score || 0) ||
+        a.votes - b.votes
+    );
+    return scored.map((item) => item.movie);
+  }
+
+  function selectMonthlyFlatrateTop5(movies, opts = {}) {
+    const list = Array.isArray(movies) ? movies : [];
+    const watchMap = opts.watchMap || {};
+    const mySubscriptions = Array.isArray(opts.mySubscriptions) ? opts.mySubscriptions : [];
+    const mySubsLower = mySubscriptions.map((s) => normalizeProviderName(s).toLowerCase()).filter(Boolean);
+    const tasteProfile = opts.tasteProfile || {};
+    const userSignals = opts.userSignals || null;
+    const matchScoreMap = opts.matchScoreMap instanceof Map ? opts.matchScoreMap : null;
+    const nowMs = opts.nowMs != null ? Number(opts.nowMs) : Date.now();
+    const newlyDays = opts.newlyDays != null ? Number(opts.newlyDays) : 30;
+    const newlyBoost = opts.newlyBoost != null ? Number(opts.newlyBoost) : 8;
+    const limit = Math.max(1, Number(opts.limit ?? 5));
+
+    const candidates = [];
+    for (const m of list) {
+      if (!m || !m.imdb_id) continue;
+      const w = watchMap?.[m.imdb_id];
+      if (w && (w.status === "watched" || w.my_rating != null)) continue;
+
+      const flatrate = normalizeProviderList(m.jp_providers?.flatrate);
+      if (flatrate.length === 0) continue;
+
+      const matchedProviders =
+        mySubsLower.length > 0
+          ? flatrate.filter((p) => mySubsLower.some((sub) => p.toLowerCase().includes(sub)))
+          : flatrate;
+      if (matchedProviders.length === 0) continue;
+
+      const newlyProvs = normalizeProviderList(m.newly_flatrate_providers);
+      const newlyTs = m.newly_flatrate_at ? Date.parse(m.newly_flatrate_at) : NaN;
+      const isWithinWindow =
+        Number.isFinite(newlyTs) &&
+        nowMs - newlyTs >= -86400000 &&
+        nowMs - newlyTs <= newlyDays * 86400000;
+      const newlyOnSubs =
+        mySubsLower.length > 0
+          ? newlyProvs.filter((p) => mySubsLower.some((sub) => p.toLowerCase().includes(sub)))
+          : newlyProvs;
+      const isNewlyFlatrate = Boolean(isWithinWindow && newlyOnSubs.length > 0);
+
+      const matchScore =
+        matchScoreMap && matchScoreMap.has(m.imdb_id)
+          ? Number(matchScoreMap.get(m.imdb_id))
+          : m._matchScore != null
+            ? Number(m._matchScore)
+            : computeMatchScore(m, tasteProfile, userSignals);
+      const rankScore = matchScore + (isNewlyFlatrate ? newlyBoost : 0);
+
+      candidates.push({
+        movie: m,
+        matchScore,
+        rankScore,
+        isNewlyFlatrate,
+        providers: matchedProviders,
+        newlyProviders: newlyOnSubs,
+      });
+    }
+
+    candidates.sort(
+      (a, b) =>
+        b.rankScore - a.rankScore ||
+        b.matchScore - a.matchScore ||
+        Number(b.movie.composite_score || 0) - Number(a.movie.composite_score || 0) ||
+        String(a.movie.imdb_id).localeCompare(String(b.movie.imdb_id))
+    );
+    return candidates.slice(0, limit);
+  }
+
+  const MOVIE_DNA_TYPES = [
+    {
+      id: "sprint_brain",
+      name: "疾走×考察型シネフィル",
+      badge: "⚡🧠",
+      desc: "怒涛の展開と緻密な伏線を同時に味わうスピード知性派",
+      score: (v) => (v.pace - 3) + (v.mind - 3) + (v.pace >= 3.5 && v.mind >= 3.5 ? 0.4 : 0),
+    },
+    {
+      id: "abyss_thinker",
+      name: "深淵×重厚サスペンス型",
+      badge: "🕳️🧠",
+      desc: "人間の闇や複雑な構造をじっくり噛みしめる骨太派",
+      score: (v) => (v.mind - 3) + (v.heaviness - 3) + (v.mind >= 3.5 && v.heaviness >= 3.5 ? 0.4 : 0),
+    },
+    {
+      id: "imax_adrenaline",
+      name: "体感×没入型アトラクション派",
+      badge: "🚀🎬",
+      desc: "映像と音響の奔流に身を委ねるシネマ体験主義",
+      score: (v) => (v.pace - 3) + (v.immersion - 3) + (v.pace >= 3.5 && v.immersion >= 3.5 ? 0.4 : 0),
+    },
+    {
+      id: "world_architect",
+      name: "世界観×知性没入型",
+      badge: "🌌🧩",
+      desc: "圧倒的な映像世界と知的好奇心を愛する探索者",
+      score: (v) => (v.immersion - 3) + (v.mind - 3) + (v.immersion >= 3.5 && v.mind >= 3.5 ? 0.4 : 0),
+    },
+    {
+      id: "slow_masterpiece",
+      name: "余韻×重厚ドラマ職人",
+      badge: "🎞️🍷",
+      desc: "静かな緊張と深い人間ドラマに浸る本格派",
+      score: (v) => (v.heaviness - 3) + (3 - v.pace),
+    },
+    {
+      id: "bright_adventure",
+      name: "爽快×王道エンタメ型",
+      badge: "✨🎢",
+      desc: "痛快なテンポとポジティブな熱量を楽しむエンターテイナー",
+      score: (v) => (v.family - 3) + (v.pace - 3),
+    },
+    {
+      id: "warm_feelgood",
+      name: "ハートフル×名作愛好家",
+      badge: "☀️🍿",
+      desc: "心地よい感動と安心感のある良作を愛する王道派",
+      score: (v) => (v.family - 3) + (3 - v.heaviness),
+    },
+    {
+      id: "pop_breeze",
+      name: "痛快×リズム重視型",
+      badge: "🎵⚡",
+      desc: "キレのあるテンポと爽やかな後味を好むスタイリッシュ派",
+      score: (v) => (v.pace - 3) + (3 - v.heaviness),
+    },
+    {
+      id: "dark_cult",
+      name: "漆黒×エッジィカルト型",
+      badge: "🖤🔪",
+      desc: "刺激的なホラーや容赦ないクライムに惹かれる攻め派",
+      score: (v) => (v.heaviness - 3) + (3 - v.family),
+    },
+    {
+      id: "epic_wonder",
+      name: "スペクタクル×感動大作型",
+      badge: "🌟🎭",
+      desc: "壮大なスケールと普遍的なエモーションを愛する大作派",
+      score: (v) => (v.immersion - 3) + (v.family - 3),
+    },
+    {
+      id: "noir_puzzle",
+      name: "迷宮×ノワール解読型",
+      badge: "🕵️🧩",
+      desc: "大人のサスペンスと謎解きの快感を追うミステリー派",
+      score: (v) => (v.mind - 3) + (3 - v.family),
+    },
+  ];
+
+  const MOVIE_DNA_BALANCED_TYPE = {
+    id: "omnivore_curator",
+    name: "全方位バランス型キュレーター",
+    badge: "🎬⚖️",
+    desc: "ジャンルもトーンも自在に行き来する純粋映画ファン",
+  };
+
+  function classifyMovieDnaType(vibeAverages) {
+    if (!vibeAverages || typeof vibeAverages !== "object") {
+      return { ...MOVIE_DNA_BALANCED_TYPE };
+    }
+    const v = {
+      pace: Number(vibeAverages.pace ?? 3),
+      mind: Number(vibeAverages.mind ?? 3),
+      immersion: Number(vibeAverages.immersion ?? 3),
+      heaviness: Number(vibeAverages.heaviness ?? 3),
+      family: Number(vibeAverages.family ?? 3),
+    };
+    const maxDev = Math.max(
+      Math.abs(v.pace - 3),
+      Math.abs(v.mind - 3),
+      Math.abs(v.immersion - 3),
+      Math.abs(v.heaviness - 3),
+      Math.abs(v.family - 3)
+    );
+    if (maxDev < 0.25) {
+      return { ...MOVIE_DNA_BALANCED_TYPE };
+    }
+    let best = MOVIE_DNA_TYPES[0];
+    let bestScore = -Infinity;
+    for (const t of MOVIE_DNA_TYPES) {
+      const s = t.score(v);
+      if (s > bestScore) {
+        bestScore = s;
+        best = t;
+      }
+    }
+    return {
+      id: best.id,
+      name: best.name,
+      badge: best.badge,
+      desc: best.desc,
+    };
+  }
+
+  function computeMovieDnaProfile(movies, watchMap = {}) {
+    const list = Array.isArray(movies) ? movies : [];
+    const movieMap = new Map(list.filter((m) => m && m.imdb_id).map((m) => [m.imdb_id, m]));
+    const starWeights = { 5: 3.0, 4: 1.8, 3: 0.9, 2: 0.4, 1: 0.2 };
+
+    const vibeSums = { pace: 0, mind: 0, immersion: 0, heaviness: 0, family: 0 };
+    let vibeWeightTotal = 0;
+    let vibeSampleCount = 0;
+
+    let totalWatched = 0;
+    let ratedCount = 0;
+    let ratingSum = 0;
+    let fiveStarCount = 0;
+    const ratingCounts = { 5: 0, 4: 0, 3: 0, 2: 0, 1: 0 };
+
+    const genreAcc = new Map();
+    const directorAcc = new Map();
+    const rankedItems = [];
+    const watchedHighRated = [];
+
+    for (const [imdbId, rawEntry] of Object.entries(watchMap || {})) {
+      if (!rawEntry) continue;
+      const status = rawEntry.status || "unwatched";
+      const myRating = rawEntry.my_rating != null ? Number(rawEntry.my_rating) : null;
+      const isWatched = status === "watched" || (myRating != null && Number.isFinite(myRating));
+      if (!isWatched) continue;
+
+      const movie = movieMap.get(imdbId);
+      if (!movie) continue;
+
+      totalWatched += 1;
+      const hasRating = myRating != null && Number.isFinite(myRating) && myRating >= 1 && myRating <= 5;
+      const roundedStar = hasRating ? Math.round(myRating) : null;
+      const weight = roundedStar ? (starWeights[roundedStar] || 0.6) : 0.6;
+
+      if (hasRating) {
+        ratedCount += 1;
+        ratingSum += myRating;
+        ratingCounts[roundedStar] = (ratingCounts[roundedStar] || 0) + 1;
+        if (roundedStar === 5) fiveStarCount += 1;
+      }
+
+      const personalRank =
+        rawEntry.personal_rank != null && Number.isInteger(Number(rawEntry.personal_rank)) && Number(rawEntry.personal_rank) > 0
+          ? Number(rawEntry.personal_rank)
+          : null;
+      if (personalRank != null) {
+        rankedItems.push({ movie, rank: personalRank, rating: myRating });
+      }
+      watchedHighRated.push({ movie, rating: myRating ?? 0, rank: personalRank });
+
+      const vibe = normalizeVibeScores(movie.vibe_scores);
+      if (vibe) {
+        vibeSums.pace += vibe.pace * weight;
+        vibeSums.mind += vibe.mind * weight;
+        vibeSums.immersion += vibe.immersion * weight;
+        vibeSums.heaviness += vibe.heaviness * weight;
+        vibeSums.family += vibe.family * weight;
+        vibeWeightTotal += weight;
+        vibeSampleCount += 1;
+      }
+
+      for (const g of movie.genres || []) {
+        if (!g) continue;
+        if (!genreAcc.has(g)) genreAcc.set(g, { genre: g, count: 0, weightSum: 0, ratingSum: 0, ratedCount: 0 });
+        const st = genreAcc.get(g);
+        st.count += 1;
+        st.weightSum += weight;
+        if (hasRating) {
+          st.ratingSum += myRating;
+          st.ratedCount += 1;
+        }
+      }
+
+      if (movie.director) {
+        for (const d of String(movie.director).split(",").map((s) => s.trim()).filter(Boolean)) {
+          if (d === "不明") continue;
+          const key = d.toLowerCase();
+          if (!directorAcc.has(key)) directorAcc.set(key, { name: d, count: 0, weightSum: 0, ratingSum: 0, ratedCount: 0 });
+          const st = directorAcc.get(key);
+          st.count += 1;
+          st.weightSum += weight;
+          if (hasRating) {
+            st.ratingSum += myRating;
+            st.ratedCount += 1;
+          }
+        }
+      }
+    }
+
+    const vibeAverages =
+      vibeWeightTotal > 0
+        ? {
+            pace: Number((vibeSums.pace / vibeWeightTotal).toFixed(2)),
+            mind: Number((vibeSums.mind / vibeWeightTotal).toFixed(2)),
+            immersion: Number((vibeSums.immersion / vibeWeightTotal).toFixed(2)),
+            heaviness: Number((vibeSums.heaviness / vibeWeightTotal).toFixed(2)),
+            family: Number((vibeSums.family / vibeWeightTotal).toFixed(2)),
+          }
+        : { pace: 3, mind: 3, immersion: 3, heaviness: 3, family: 3 };
+
+    const dnaType = classifyMovieDnaType(vibeSampleCount > 0 ? vibeAverages : null);
+
+    const topGenres = [...genreAcc.values()]
+      .sort((a, b) => b.weightSum - a.weightSum || b.count - a.count || a.genre.localeCompare(b.genre))
+      .slice(0, 3)
+      .map((g) => ({
+        genre: g.genre,
+        count: g.count,
+        avgRating: g.ratedCount > 0 ? Number((g.ratingSum / g.ratedCount).toFixed(2)) : null,
+      }));
+
+    const topDirectors = [...directorAcc.values()]
+      .sort((a, b) => b.weightSum - a.weightSum || b.count - a.count || a.name.localeCompare(b.name))
+      .slice(0, 3)
+      .map((d) => ({
+        name: d.name,
+        count: d.count,
+        avgRating: d.ratedCount > 0 ? Number((d.ratingSum / d.ratedCount).toFixed(2)) : null,
+      }));
+
+    rankedItems.sort((a, b) => a.rank - b.rank);
+    const topRanked = rankedItems.slice(0, 3);
+    if (topRanked.length < 3) {
+      const used = new Set(topRanked.map((x) => x.movie.imdb_id));
+      const extras = [...watchedHighRated]
+        .filter((x) => !used.has(x.movie.imdb_id))
+        .sort(
+          (a, b) =>
+            b.rating - a.rating ||
+            Number(b.movie.composite_score || 0) - Number(a.movie.composite_score || 0)
+        );
+      for (const ex of extras) {
+        if (topRanked.length >= 3) break;
+        topRanked.push({ movie: ex.movie, rank: null, rating: ex.rating || null });
+      }
+    }
+
+    return {
+      totalWatched,
+      ratedCount,
+      avgRating: ratedCount > 0 ? Number((ratingSum / ratedCount).toFixed(2)) : null,
+      fiveStarCount,
+      ratingCounts,
+      vibeSampleCount,
+      hasVibeData: vibeSampleCount > 0,
+      vibeAverages,
+      dnaType,
+      topGenres,
+      topDirectors,
+      topRanked,
+    };
+  }
+
+  function filterRankingByDecade(rankedList, decadeKey = "all") {
+    const list = Array.isArray(rankedList) ? rankedList : [];
+    const key = String(decadeKey || "all").trim();
+    if (!key || key === "all") return list;
+    if (key === "pre1980" || key === "〜1979") {
+      return list.filter((item) => {
+        const y = Number(item?.movie?.release_year ?? item?.release_year ?? 0);
+        return y > 0 && y <= 1979;
+      });
+    }
+    const start = parseInt(key.slice(0, 4), 10);
+    if (!Number.isFinite(start)) return list;
+    return list.filter((item) => {
+      const y = Number(item?.movie?.release_year ?? item?.release_year ?? 0);
+      return y >= start && y <= start + 9;
+    });
+  }
+
   return {
     VIBE_AXES,
     DEFAULT_VIBE_FILTER,
@@ -861,7 +1520,10 @@
     renderVibeStarText,
     buildConstellationStarModel,
     computeConstellationGridAreas,
+    computeConstellationConquest,
+    pickUnexploredAreaMovie,
     computeNebulaAreaLabelPosition,
+    layoutNebulaAreaLabels,
     selectConstellationNearbyUnwatched,
     getConstellationOriginChips,
     pickDefaultConstellationOrigin,
@@ -874,5 +1536,13 @@
     getDisplayTitle,
     normalizeProviderName,
     normalizeProviderList,
+    formatVoteCountJa,
+    getHiddenGemDecadeCutoffs,
+    selectHiddenGems,
+    selectMonthlyFlatrateTop5,
+    MOVIE_DNA_TYPES,
+    classifyMovieDnaType,
+    computeMovieDnaProfile,
+    filterRankingByDecade,
   };
 });
