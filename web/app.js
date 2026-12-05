@@ -4592,100 +4592,87 @@ function getRuleBasedSimilarUnwatchedMovies(
   limit = 3
 ) {
   if (!targetMovie) return [];
-  const targetGenres = new Set(targetMovie.genres || []);
-  const targetDirectors = new Set(
-    String(targetMovie.director || "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean)
-  );
+  const targetGenres = Array.isArray(targetMovie.genres) ? targetMovie.genres.filter(Boolean) : [];
   const targetLang = String(targetMovie.original_language || "").trim().toLowerCase();
   const targetMainCountry = getMovieCountryString(targetMovie)
     .split(",")[0]
     ?.trim()
     .toLowerCase();
-  const targetMoods = new Set(targetMovie.mood_tags || []);
-  const targetYear = Number(targetMovie.release_year) || 0;
   const userSignals = buildUserPreferenceSignals();
 
-  const scored = [];
+  const sharedCandidates = [];
+  const otherCandidates = [];
+
   for (const cand of allMovies || []) {
     if (!cand || cand.imdb_id === targetMovie.imdb_id) continue;
     const w = watchMap?.[cand.imdb_id];
     if (w && (w.status === "watched" || w.my_rating != null)) continue;
 
-    let simScore = 0;
+    const sim = typeof V7.scoreContentSimilarity === "function"
+      ? V7.scoreContentSimilarity(targetMovie, cand)
+      : { score: 0, sharedGenres: [], sharedMoods: [], sameDirector: false, vibeDistance: null };
+
+    let simScore = sim.score;
     const commonPoints = [];
 
-    // 1. 共通ジャンル数
-    const candGenres = cand.genres || [];
-    const sharedGenres = candGenres.filter((g) => targetGenres.has(g));
-    if (sharedGenres.length > 0) {
-      simScore += sharedGenres.length * 18 + (sharedGenres.length >= 2 ? 8 : 0);
-      commonPoints.push(sharedGenres.slice(0, 2).join("・"));
+    if (sim.sameDirector) {
+      commonPoints.push("同監督");
+    }
+    if (sim.sharedGenres.length > 0) {
+      commonPoints.push(sim.sharedGenres.slice(0, 2).join("・"));
+    }
+    if (sim.sharedMoods.length > 0 && commonPoints.length < 2) {
+      commonPoints.push(`#${sim.sharedMoods[0]}`);
+    }
+    if (sim.vibeDistance != null && sim.vibeDistance <= 3 && commonPoints.length < 2) {
+      commonPoints.push("体感バランス近接");
     }
 
-    // 2. 同監督
-    const candDirectors = String(cand.director || "")
-      .split(",")
-      .map((s) => s.trim().toLowerCase())
-      .filter(Boolean);
-    const sameDirector = candDirectors.some((d) => targetDirectors.has(d));
-    if (sameDirector) {
-      simScore += 25;
-      commonPoints.unshift("同監督");
-    }
-
-    // 3. 同原語 / 同製作国
     const candLang = String(cand.original_language || "").trim().toLowerCase();
     if (targetLang && candLang && targetLang === candLang) {
-      simScore += 8;
+      simScore += 3;
     }
     const candMainCountry = getMovieCountryString(cand).split(",")[0]?.trim().toLowerCase();
     if (targetMainCountry && candMainCountry && targetMainCountry === candMainCountry) {
-      simScore += 5;
+      simScore += 2;
     }
 
-    // 4. 公開年の近さ
-    const candYear = Number(cand.release_year) || 0;
-    if (targetYear && candYear) {
-      const diff = Math.abs(targetYear - candYear);
-      if (diff <= 3) simScore += 10;
-      else if (diff <= 7) simScore += 6;
-      else if (diff <= 12) simScore += 3;
-    }
-
-    // 5. 共通ムードタグ
-    const sharedMoods = (cand.mood_tags || []).filter((t) => targetMoods.has(t));
-    if (sharedMoods.length > 0) {
-      simScore += sharedMoods.length * 10;
-      if (commonPoints.length < 2) commonPoints.push(`#${sharedMoods[0]}`);
-    }
-
-    // 6. 自分マッチ度
     const matchScore = computeMatchScore(cand, tasteProfile, userSignals);
-    simScore += matchScore * 0.25;
+    simScore += matchScore * 0.05;
 
     const flatrate = cand.jp_providers?.flatrate || [];
     if (flatrate.length > 0 && commonPoints.length < 2) {
       commonPoints.push("見放題あり");
     }
 
-    scored.push({
+    const entry = {
       movie: cand,
       simScore,
       matchScore,
       reasonLabel: commonPoints.slice(0, 2).join(" / ") || `${cand.release_year}年作品`,
-    });
+    };
+
+    if (targetGenres.length > 0 && sim.sharedGenres.length > 0) {
+      sharedCandidates.push(entry);
+    } else {
+      otherCandidates.push(entry);
+    }
   }
 
-  scored.sort(
-    (a, b) =>
-      b.simScore - a.simScore ||
-      b.matchScore - a.matchScore ||
-      (b.movie.composite_score || 0) - (a.movie.composite_score || 0)
-  );
-  return scored.slice(0, limit);
+  const sortFn = (a, b) =>
+    b.simScore - a.simScore ||
+    b.matchScore - a.matchScore ||
+    (b.movie.composite_score || 0) - (a.movie.composite_score || 0);
+
+  sharedCandidates.sort(sortFn);
+  otherCandidates.sort(sortFn);
+
+  const combined =
+    sharedCandidates.length > 0
+      ? [...sharedCandidates, ...otherCandidates]
+      : otherCandidates;
+
+  return combined.slice(0, limit);
 }
 
 function getSimilarUnwatchedMovies(

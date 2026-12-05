@@ -625,6 +625,140 @@
     return results;
   }
 
+  const GENRE_SIMILARITY_WEIGHTS = {
+    Drama: 0.55,
+    Comedy: 0.85,
+    Adventure: 0.85,
+    Action: 0.9,
+    Crime: 0.95,
+    Romance: 1.0,
+    Thriller: 1.0,
+    Biography: 1.05,
+    Animation: 1.15,
+    History: 1.15,
+    Mystery: 1.15,
+    Family: 1.2,
+    Fantasy: 1.2,
+    War: 1.2,
+    Music: 1.25,
+    Musical: 1.3,
+    Sport: 1.3,
+    Documentary: 1.3,
+    "Sci-Fi": 1.35,
+    Horror: 1.35,
+    Western: 1.35,
+    "Film-Noir": 1.4,
+  };
+
+  function normalizeTagList(raw) {
+    if (!Array.isArray(raw)) return [];
+    const out = [];
+    const seen = new Set();
+    for (const item of raw) {
+      const s = String(item || "").trim();
+      if (!s || seen.has(s)) continue;
+      seen.add(s);
+      out.push(s);
+    }
+    return out;
+  }
+
+  function extractDirectorKeys(movie) {
+    return String(movie?.director || "")
+      .split(",")
+      .map((s) => s.trim().toLowerCase())
+      .filter((d) => d && d !== "不明" && d !== "unknown");
+  }
+
+  function scoreContentSimilarity(originMovie, candidateMovie) {
+    if (!originMovie || !candidateMovie) {
+      return {
+        score: 0,
+        genreJaccard: 0,
+        sharedGenres: [],
+        vibeDistance: null,
+        vibeSim: 0,
+        moodJaccard: 0,
+        sharedMoods: [],
+        sameDirector: false,
+        decadeScore: 0,
+      };
+    }
+
+    const originGenres = normalizeTagList(originMovie.genres);
+    const candGenres = normalizeTagList(candidateMovie.genres);
+    const originGenreSet = new Set(originGenres);
+    const candGenreSet = new Set(candGenres);
+    const sharedGenres = originGenres.filter((g) => candGenreSet.has(g));
+
+    let sharedWeight = 0;
+    let unionWeight = 0;
+    const unionGenres = new Set([...originGenres, ...candGenres]);
+    for (const g of unionGenres) {
+      const w = GENRE_SIMILARITY_WEIGHTS[g] ?? 1.0;
+      unionWeight += w;
+      if (originGenreSet.has(g) && candGenreSet.has(g)) {
+        sharedWeight += w;
+      }
+    }
+    const genreJaccard = unionWeight > 0 ? sharedWeight / unionWeight : 0;
+
+    // vibe_scores distance (5 axes: pace, mind, immersion, heaviness, family)
+    const originVibe = normalizeVibeScores(originMovie.vibe_scores);
+    const candVibe = normalizeVibeScores(candidateMovie.vibe_scores);
+    let vibeDistance = null;
+    let vibeSim = 0;
+    if (originVibe && candVibe) {
+      vibeDistance =
+        Math.abs(originVibe.pace - candVibe.pace) +
+        Math.abs(originVibe.mind - candVibe.mind) +
+        Math.abs(originVibe.immersion - candVibe.immersion) +
+        Math.abs(originVibe.heaviness - candVibe.heaviness) +
+        Math.abs(originVibe.family - candVibe.family);
+      vibeSim = Math.max(0, 1 - vibeDistance / 16);
+    }
+
+    // mood_tags Jaccard overlap
+    const originMoods = normalizeTagList(originMovie.mood_tags);
+    const candMoods = normalizeTagList(candidateMovie.mood_tags);
+    const candMoodSet = new Set(candMoods);
+    const sharedMoods = originMoods.filter((m) => candMoodSet.has(m));
+    const unionMoodCount = new Set([...originMoods, ...candMoods]).size;
+    const moodJaccard = unionMoodCount > 0 ? sharedMoods.length / unionMoodCount : 0;
+
+    // same director bonus
+    const originDirSet = new Set(extractDirectorKeys(originMovie));
+    const candDirs = extractDirectorKeys(candidateMovie);
+    const sameDirector = candDirs.some((d) => originDirSet.has(d));
+
+    // decade / release_year proximity (small)
+    const oy = Number(originMovie.release_year);
+    const cy = Number(candidateMovie.release_year);
+    let decadeScore = 0;
+    if (Number.isFinite(oy) && oy > 0 && Number.isFinite(cy) && cy > 0) {
+      decadeScore = Math.max(0, 1 - Math.abs(oy - cy) / 40) * 5;
+    }
+
+    const score =
+      genreJaccard * 52 +
+      vibeSim * 24 +
+      moodJaccard * 14 +
+      (sameDirector ? 12 : 0) +
+      decadeScore;
+
+    return {
+      score,
+      genreJaccard,
+      sharedGenres,
+      vibeDistance,
+      vibeSim,
+      moodJaccard,
+      sharedMoods,
+      sameDirector,
+      decadeScore,
+    };
+  }
+
   function selectConstellationNearbyUnwatched(originMovie, allMovies, watchMap = {}, options = {}) {
     if (!originMovie || !originMovie.imdb_id) return [];
     const ox = Number(originMovie.map_x);
@@ -664,7 +798,9 @@
 
     const picks = [];
     const pickedIds = new Set();
+    const originHasGenres = normalizeTagList(originMovie.genres).length > 0;
 
+    // (a) Direct 1-hop unwatched candidates in origin.similar_ids
     const simIds = Array.isArray(originMovie.similar_ids) ? originMovie.similar_ids : [];
     for (const simId of simIds) {
       if (picks.length >= limit) break;
@@ -677,23 +813,112 @@
       pickedIds.add(cleanId);
     }
 
+    // (b) 2-hop unwatched candidates from similar_ids of origin's similar_ids (weighted by frequency)
+    if (picks.length < limit && simIds.length > 0) {
+      const hop2Freq = new Map();
+      for (const simId1 of simIds) {
+        const cleanId1 = String(simId1 || "").trim();
+        if (!cleanId1) continue;
+        const hop1Movie = movieMap.get(cleanId1);
+        const hop2Ids = Array.isArray(hop1Movie?.similar_ids) ? hop1Movie.similar_ids : [];
+        for (const simId2 of hop2Ids) {
+          const cleanId2 = String(simId2 || "").trim();
+          if (!cleanId2 || cleanId2 === originMovie.imdb_id || pickedIds.has(cleanId2)) continue;
+          const cand2 = movieMap.get(cleanId2);
+          if (!isEligible(cand2, true)) continue;
+          hop2Freq.set(cleanId2, (hop2Freq.get(cleanId2) || 0) + 1);
+        }
+      }
+
+      if (hop2Freq.size > 0) {
+        const hop2Candidates = [];
+        for (const [candId, freq] of hop2Freq.entries()) {
+          const cand = movieMap.get(candId);
+          const sim = scoreContentSimilarity(originMovie, cand);
+          if (originHasGenres && sim.sharedGenres.length === 0 && !sim.sameDirector) {
+            continue;
+          }
+          const distance = Math.hypot(Number(cand.map_x) - ox, Number(cand.map_y) - oy);
+          const rankScore = freq * 18 + sim.score - distance * 0.01;
+          hop2Candidates.push({
+            movie: cand,
+            source: "similar_2hop",
+            distance,
+            freq,
+            contentScore: sim.score,
+            rankScore,
+          });
+        }
+        hop2Candidates.sort((a, b) => {
+          if (Math.abs(b.rankScore - a.rankScore) > 1e-9) return b.rankScore - a.rankScore;
+          if (b.freq !== a.freq) return b.freq - a.freq;
+          if (Math.abs(a.distance - b.distance) > 1e-9) return a.distance - b.distance;
+          const scoreDiff = Number(b.movie.composite_score || 0) - Number(a.movie.composite_score || 0);
+          if (scoreDiff !== 0) return scoreDiff;
+          return String(a.movie.imdb_id).localeCompare(String(b.movie.imdb_id));
+        });
+        for (const item of hop2Candidates) {
+          if (picks.length >= limit) break;
+          picks.push({
+            movie: item.movie,
+            source: item.source,
+            distance: item.distance,
+            contentScore: item.contentScore,
+          });
+          pickedIds.add(item.movie.imdb_id);
+        }
+      }
+    }
+
+    // (c) Content-similarity fallback (genre Jaccard, vibe_scores distance, mood_tags, director, decade)
+    // Require at least one shared genre where possible; 2D distance is only a weak tiebreaker.
     if (picks.length < limit) {
-      const candidates = [];
+      const sharedCandidates = [];
+      const otherCandidates = [];
       for (const cand of list) {
         if (!cand || !cand.imdb_id || pickedIds.has(cand.imdb_id)) continue;
         if (!isEligible(cand, true)) continue;
         const distance = Math.hypot(Number(cand.map_x) - ox, Number(cand.map_y) - oy);
-        candidates.push({ movie: cand, source: "distance", distance });
+        const sim = scoreContentSimilarity(originMovie, cand);
+        const rankScore = sim.score - distance * 0.01;
+        const item = {
+          movie: cand,
+          source: sim.score > 0 ? "content" : "distance",
+          distance,
+          contentScore: sim.score,
+          rankScore,
+        };
+        if (originHasGenres && sim.sharedGenres.length > 0) {
+          sharedCandidates.push(item);
+        } else {
+          otherCandidates.push(item);
+        }
       }
-      candidates.sort((a, b) => {
+
+      const sortFallback = (a, b) => {
+        if (Math.abs(b.rankScore - a.rankScore) > 1e-9) return b.rankScore - a.rankScore;
         if (Math.abs(a.distance - b.distance) > 1e-9) return a.distance - b.distance;
         const scoreDiff = Number(b.movie.composite_score || 0) - Number(a.movie.composite_score || 0);
         if (scoreDiff !== 0) return scoreDiff;
         return String(a.movie.imdb_id).localeCompare(String(b.movie.imdb_id));
-      });
-      for (const item of candidates) {
+      };
+
+      sharedCandidates.sort(sortFallback);
+      otherCandidates.sort(sortFallback);
+
+      const orderedFallback =
+        sharedCandidates.length > 0
+          ? [...sharedCandidates, ...otherCandidates]
+          : otherCandidates;
+
+      for (const item of orderedFallback) {
         if (picks.length >= limit) break;
-        picks.push(item);
+        picks.push({
+          movie: item.movie,
+          source: item.source,
+          distance: item.distance,
+          contentScore: item.contentScore,
+        });
         pickedIds.add(item.movie.imdb_id);
       }
     }
@@ -1524,6 +1749,7 @@
     pickUnexploredAreaMovie,
     computeNebulaAreaLabelPosition,
     layoutNebulaAreaLabels,
+    scoreContentSimilarity,
     selectConstellationNearbyUnwatched,
     getConstellationOriginChips,
     pickDefaultConstellationOrigin,

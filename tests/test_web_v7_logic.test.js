@@ -639,4 +639,232 @@ test("#6 computeConstellationConquest, pickUnexploredAreaMovie, and layoutNebula
   }
 });
 
+test("regression: SF origin whose similar_ids are all watched returns SF/Adventure over closer Comedy/Family/Horror", () => {
+  const origin = {
+    imdb_id: "tt0816692",
+    title_ja: "インターステラー",
+    genres: ["Adventure", "Sci-Fi"],
+    director: "Christopher Nolan",
+    mood_tags: ["重厚サスペンス", "批評家絶賛", "余韻ドラマ"],
+    vibe_scores: { pace: 3, mind: 4, immersion: 5, heaviness: 4, family: 2 },
+    release_year: 2014,
+    map_x: 34.0,
+    map_y: 51.0,
+    similar_ids: ["tt6723592", "tt0062622"],
+  };
+
+  const movies = [
+    origin,
+    // 1-hop similar_ids (all watched, no unwatched 2-hop)
+    { imdb_id: "tt6723592", genres: ["Action", "Sci-Fi", "Thriller"], map_x: 20.6, map_y: 50.3, similar_ids: [] },
+    { imdb_id: "tt0062622", genres: ["Adventure", "Sci-Fi"], map_x: 33.9, map_y: 52.5, similar_ids: [] },
+    // Distractors very close in 2D PCA coordinates
+    {
+      imdb_id: "tt0085995",
+      title_ja: "ホリデーロード4000キロ",
+      genres: ["Adventure", "Comedy"],
+      mood_tags: ["爽快アクション", "余韻ドラマ"],
+      vibe_scores: { pace: 3, mind: 2, immersion: 3, heaviness: 1, family: 5 },
+      release_year: 1983,
+      map_x: 35.8,
+      map_y: 52.0,
+      composite_score: 57,
+    },
+    {
+      imdb_id: "tt4468740",
+      title_ja: "パディントン２",
+      genres: ["Adventure", "Comedy", "Family"],
+      mood_tags: ["余韻ドラマ", "爽快アクション"],
+      vibe_scores: { pace: 3, mind: 2, immersion: 4, heaviness: 1, family: 5 },
+      release_year: 2017,
+      map_x: 35.1,
+      map_y: 53.5,
+      composite_score: 83,
+    },
+    {
+      imdb_id: "tt0373074",
+      title_ja: "カンフーハッスル",
+      genres: ["Action", "Comedy", "Fantasy"],
+      mood_tags: ["爽快アクション"],
+      vibe_scores: { pace: 4, mind: 2, immersion: 3, heaviness: 2, family: 5 },
+      release_year: 2004,
+      map_x: 30.1,
+      map_y: 49.5,
+      composite_score: 74,
+    },
+    {
+      imdb_id: "tt0107048",
+      title_ja: "恋はデジャ・ブ",
+      genres: ["Comedy", "Drama", "Fantasy"],
+      mood_tags: ["余韻ドラマ"],
+      vibe_scores: { pace: 3, mind: 2, immersion: 4, heaviness: 2, family: 5 },
+      release_year: 1993,
+      map_x: 36.9,
+      map_y: 48.0,
+      composite_score: 75,
+    },
+    {
+      imdb_id: "tt0083907",
+      title_ja: "死霊のはらわた",
+      genres: ["Horror"],
+      mood_tags: ["不穏・ホラー"],
+      vibe_scores: { pace: 3, mind: 2, immersion: 4, heaviness: 3, family: 1 },
+      release_year: 1981,
+      map_x: 38.2,
+      map_y: 51.3,
+      composite_score: 68,
+    },
+    // Genuine SF/Adventure candidates placed farther away on 2D map
+    {
+      imdb_id: "tt0118884",
+      title_ja: "コンタクト",
+      genres: ["Drama", "Mystery", "Sci-Fi"],
+      mood_tags: ["重厚サスペンス", "批評家絶賛", "余韻ドラマ"],
+      vibe_scores: { pace: 3, mind: 4, immersion: 3, heaviness: 3, family: 2 },
+      release_year: 1997,
+      map_x: 80.0,
+      map_y: 80.0,
+      composite_score: 76,
+    },
+    {
+      imdb_id: "tt0470752",
+      title_ja: "エクス・マキナ",
+      genres: ["Drama", "Sci-Fi", "Thriller"],
+      mood_tags: ["重厚サスペンス", "批評家絶賛", "余韻ドラマ"],
+      vibe_scores: { pace: 3, mind: 4, immersion: 3, heaviness: 3, family: 2 },
+      release_year: 2014,
+      map_x: 82.0,
+      map_y: 12.0,
+      composite_score: 80,
+    },
+    {
+      imdb_id: "tt0083658",
+      title_ja: "ブレードランナー",
+      genres: ["Action", "Drama", "Sci-Fi"],
+      mood_tags: ["重厚サスペンス", "批評家絶賛", "余韻ドラマ"],
+      vibe_scores: { pace: 3, mind: 4, immersion: 4, heaviness: 3, family: 2 },
+      release_year: 1982,
+      map_x: 15.0,
+      map_y: 85.0,
+      composite_score: 82,
+    },
+    {
+      imdb_id: "tt1160419",
+      title_ja: "DUNE／デューン 砂の惑星",
+      genres: ["Action", "Adventure", "Drama"],
+      mood_tags: ["重厚サスペンス", "批評家絶賛", "余韻ドラマ"],
+      vibe_scores: { pace: 4, mind: 3, immersion: 5, heaviness: 3, family: 2 },
+      release_year: 2021,
+      map_x: 85.0,
+      map_y: 78.0,
+      composite_score: 84,
+    },
+    {
+      imdb_id: "tt0078748",
+      title_ja: "エイリアン",
+      genres: ["Horror", "Sci-Fi"],
+      mood_tags: ["重厚サスペンス", "批評家絶賛", "余韻ドラマ"],
+      vibe_scores: { pace: 3, mind: 4, immersion: 4, heaviness: 3, family: 2 },
+      release_year: 1979,
+      map_x: 12.0,
+      map_y: 20.0,
+      composite_score: 85,
+    },
+  ];
+
+  const watchMap = {
+    tt6723592: { status: "watched", my_rating: 5 },
+    tt0062622: { status: "watched", my_rating: 5 },
+  };
+
+  const picks = logic.selectConstellationNearbyUnwatched(origin, movies, watchMap, { limit: 5 });
+  assert.equal(picks.length, 5);
+  const pickedIds = picks.map((p) => p.movie.imdb_id);
+  for (const badId of ["tt0085995", "tt4468740", "tt0373074", "tt0107048", "tt0083907"]) {
+    assert.equal(pickedIds.includes(badId), false, `unexpected non-SF distractor ${badId} in ${JSON.stringify(pickedIds)}`);
+  }
+  assert.deepEqual(
+    new Set(pickedIds),
+    new Set(["tt0118884", "tt0470752", "tt0083658", "tt1160419", "tt0078748"])
+  );
+  assert.equal(picks.every((p) => p.source === "content"), true);
+});
+
+test("selectConstellationNearbyUnwatched uses 2-hop frequency and respects allowedIdSet and minMatchScore", () => {
+  const origin = {
+    imdb_id: "tt_o",
+    genres: ["Sci-Fi", "Adventure"],
+    map_x: 50,
+    map_y: 50,
+    similar_ids: ["tt_w1", "tt_w2"],
+  };
+  const movies = [
+    origin,
+    { imdb_id: "tt_w1", genres: ["Sci-Fi"], map_x: 52, map_y: 50, similar_ids: ["tt_h2_freq", "tt_h2_low"] },
+    { imdb_id: "tt_w2", genres: ["Sci-Fi"], map_x: 48, map_y: 50, similar_ids: ["tt_h2_freq", "tt_h2_sub"] },
+    { imdb_id: "tt_h2_freq", genres: ["Sci-Fi", "Adventure"], map_x: 70, map_y: 70, _matchScore: 88 },
+    { imdb_id: "tt_h2_low", genres: ["Sci-Fi"], map_x: 51, map_y: 51, _matchScore: 78 },
+    { imdb_id: "tt_h2_sub", genres: ["Sci-Fi"], map_x: 60, map_y: 60, _matchScore: 90 },
+    { imdb_id: "tt_fallback_sf", genres: ["Sci-Fi", "Adventure"], map_x: 80, map_y: 80, _matchScore: 87 },
+    { imdb_id: "tt_comedy", genres: ["Comedy"], map_x: 50.1, map_y: 50.1, _matchScore: 95 },
+  ];
+  const watchMap = {
+    tt_w1: { status: "watched", my_rating: 5 },
+    tt_w2: { status: "watched", my_rating: 4 },
+  };
+
+  // Respects minMatchScore: 85 (excludes tt_h2_low with 78) and prefers 2-hop freq=2 first, then shared-genre fallback before non-shared
+  const picks85 = logic.selectConstellationNearbyUnwatched(origin, movies, watchMap, {
+    limit: 5,
+    minMatchScore: 85,
+  });
+  assert.deepEqual(
+    picks85.map((p) => p.movie.imdb_id),
+    ["tt_h2_freq", "tt_h2_sub", "tt_fallback_sf", "tt_comedy"]
+  );
+  assert.equal(picks85[0].source, "similar_2hop");
+  assert.equal(picks85[2].source, "content");
+
+  // Respects allowedIdSet (my-subs filter)
+  const picksSub = logic.selectConstellationNearbyUnwatched(origin, movies, watchMap, {
+    limit: 5,
+    allowedIdSet: new Set(["tt_h2_sub", "tt_fallback_sf"]),
+  });
+  assert.deepEqual(
+    picksSub.map((p) => p.movie.imdb_id),
+    ["tt_h2_sub", "tt_fallback_sf"]
+  );
+});
+
+test("scoreContentSimilarity rewards genre Jaccard, vibe proximity, mood overlap, and same director", () => {
+  const origin = {
+    imdb_id: "tt_a",
+    genres: ["Adventure", "Sci-Fi"],
+    director: "Christopher Nolan",
+    mood_tags: ["重厚サスペンス", "余韻ドラマ"],
+    vibe_scores: { pace: 3, mind: 4, immersion: 5, heaviness: 4, family: 2 },
+    release_year: 2014,
+  };
+  const closeNolan = {
+    imdb_id: "tt_b",
+    genres: ["Adventure", "Sci-Fi", "Thriller"],
+    director: "Christopher Nolan",
+    mood_tags: ["重厚サスペンス", "余韻ドラマ"],
+    vibe_scores: { pace: 4, mind: 4, immersion: 5, heaviness: 4, family: 2 },
+    release_year: 2010,
+  };
+  const distantComedy = {
+    imdb_id: "tt_c",
+    genres: ["Comedy", "Family"],
+    director: "Other Director",
+    mood_tags: ["痛快・ブラックコメディ"],
+    vibe_scores: { pace: 2, mind: 1, immersion: 2, heaviness: 1, family: 5 },
+    release_year: 1985,
+  };
+  const simClose = logic.scoreContentSimilarity(origin, closeNolan);
+  const simFar = logic.scoreContentSimilarity(origin, distantComedy);
+  assert.ok(simClose.score > simFar.score + 50, `expected ${simClose.score} >> ${simFar.score}`);
+  assert.equal(simClose.sameDirector, true);
+  assert.deepEqual(simClose.sharedGenres, ["Adventure", "Sci-Fi"]);
+});
 
