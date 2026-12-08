@@ -342,17 +342,20 @@ const SUBSCRIPTION_PROVIDERS = [
   { value: "FOD", label: "FOD" },
 ];
 
-const V7 = window.CoreCinemaLogic || {};
+const V7 = window.CoreCinemaV7 || window.CoreCinemaLogic || {};
 
 const state = {
   supabase: null,
   isDemo: true,
   user: null,
-  userEmail: null,
+  profiles: [],
+  activeProfileUserId: null,
+  watchMapByUser: {}, // { [user_id]: { [imdb_id]: normalizedWatchEntry } }
   movies: [],
   filteredMovies: [],
   countryMap: {},
-  watchMap: {}, // imdb_id -> { status, my_rating, personal_rank, watched_at, impression_tags, memo, updated_at }
+  watchMap: {}, // active viewed user's map: imdb_id -> { status, my_rating, personal_rank, watched_at, impression_tags, memo, updated_at }
+  fallbackTasteProfile: { ...DEFAULT_TASTE_PROFILE },
   tasteProfile: { ...DEFAULT_TASTE_PROFILE },
   activePreset: null,
   presetGenres: null, // 例: ["Horror", "Thriller"] (プリセット用ORマッチ)
@@ -820,7 +823,9 @@ function applyCachedFieldsToEntry(imdbId, entry, { tagsCache, rankCache, watched
 function activateDemoMode(customMessageHtml = null) {
   state.isDemo = true;
   state.user = null;
-  state.userEmail = null;
+  state.profiles = [];
+  state.activeProfileUserId = null;
+  state.watchMapByUser = {};
   state.movies = DEMO_MOVIES;
   const rawMap = loadLocalWatchMap();
   const tagsCache = loadImpressionTagsCache();
@@ -852,13 +857,14 @@ async function loadTasteProfile() {
     const resp = await fetch(`./taste_profile.json?v=${Date.now()}`, { cache: "no-store" });
     if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
     const parsed = await resp.json();
-    state.tasteProfile = {
+    state.fallbackTasteProfile = {
       ...DEFAULT_TASTE_PROFILE,
       ...(parsed && typeof parsed === "object" ? parsed : {}),
     };
   } catch {
-    state.tasteProfile = { ...DEFAULT_TASTE_PROFILE };
+    state.fallbackTasteProfile = { ...DEFAULT_TASTE_PROFILE };
   }
+  state.tasteProfile = { ...state.fallbackTasteProfile };
 }
 
 async function loadCountryMap() {
@@ -1885,6 +1891,22 @@ function renderTasteAnalyticsDashboard() {
     `
     : "";
 
+  const canEditTasteProfile = !state.isDemo && Boolean(state.user?.id) && !isCurrentViewReadOnly();
+  const tasteEditorHtml = canEditTasteProfile
+    ? `
+      <div id="taste-profile-editor-section" class="tg-taste-editor-box">
+        <div class="tg-box-title">🧬 好みプロファイル進化（taste_profile JSON更新）</div>
+        <p class="tg-taste-editor-hint">「🧠 好みデータをコピー」でAIに相談して得た更新版JSONを貼り付けて保存すると、あなたの自分マッチ度が即座に再計算されます。</p>
+        <textarea id="taste-profile-json-input" class="taste-json-textarea" rows="5" placeholder='{"critics_weight": 0.4, "audience_weight": 0.5, ...}'></textarea>
+        <div class="tg-taste-editor-actions">
+          <button id="taste-json-load-current-btn" type="button" class="btn btn-secondary btn-sm">現在のJSONを読み込む</button>
+          <button id="taste-json-save-btn" type="button" class="btn btn-primary btn-sm">💾 保存してマッチ度を更新</button>
+        </div>
+        <p id="taste-json-status" class="taste-json-status" role="status"></p>
+      </div>
+    `
+    : "";
+
   container.innerHTML = `
     <div class="tg-col-profile">
       ${dnaPreviewHtml}
@@ -1893,6 +1915,8 @@ function renderTasteAnalyticsDashboard() {
         <div class="tg-box-title">あなたのシネマ傾向</div>
         <p class="tg-profile-summary">${escapeHtml(state.tasteProfile?.summary || "評価を付けるほど好みが言語化されます。")}</p>
       </div>
+
+      ${tasteEditorHtml}
 
       <div class="tg-stat-block">
         <div class="tg-box-title">好相性ジャンル（クリックで絞込）</div>
@@ -2417,10 +2441,61 @@ function downloadDnaCanvasPng() {
   showToast("映画DNAカードを保存しました！");
 }
 
+function getDefaultProfile() {
+  if (!Array.isArray(state.profiles) || state.profiles.length === 0) return null;
+  if (typeof V7.selectDefaultProfile === "function") {
+    return V7.selectDefaultProfile(state.profiles);
+  }
+  return state.profiles.find((p) => p && p.is_default === true) || state.profiles[0] || null;
+}
+
+function getActiveProfile() {
+  if (!Array.isArray(state.profiles) || state.profiles.length === 0) return null;
+  if (state.activeProfileUserId) {
+    const found = state.profiles.find((p) => p && p.user_id === state.activeProfileUserId);
+    if (found) return found;
+  }
+  return getDefaultProfile();
+}
+
+function isCurrentViewReadOnly() {
+  if (state.isDemo) return false;
+  if (state.user?.id) {
+    if (typeof V7.isReadOnlyViewingOther === "function") {
+      return V7.isReadOnlyViewingOther(state.user.id, state.activeProfileUserId);
+    }
+    return Boolean(state.activeProfileUserId && state.activeProfileUserId !== state.user.id);
+  }
+  const def = getDefaultProfile();
+  if (def && state.activeProfileUserId && state.activeProfileUserId !== def.user_id) {
+    return true;
+  }
+  return false;
+}
+
 function openAuthModal() {
   const msg = document.getElementById("auth-message");
   if (msg) msg.textContent = "";
   const modal = document.getElementById("auth-modal");
+  if (modal && !modal.open) {
+    modal.showModal();
+  }
+}
+
+function openProfileModal({ isFirstLogin = false } = {}) {
+  if (state.isDemo || !state.user?.id) return;
+  const ownProfile = state.profiles.find((p) => p && p.user_id === state.user.id);
+  const nameInput = document.getElementById("profile-display-name");
+  const emojiInput = document.getElementById("profile-avatar-emoji");
+  const msgEl = document.getElementById("profile-message");
+  if (nameInput) nameInput.value = ownProfile?.display_name || "新しいメンバー";
+  if (emojiInput) emojiInput.value = ownProfile?.avatar_emoji || "🍿";
+  if (msgEl) {
+    msgEl.textContent = isFirstLogin
+      ? "ようこそ！家族メンバーとして表示されるニックネームとアイコンを設定してください。"
+      : "";
+  }
+  const modal = document.getElementById("profile-modal");
   if (modal && !modal.open) {
     modal.showModal();
   }
@@ -2479,23 +2554,37 @@ async function initApp() {
 
     const { data: sessionData } = await state.supabase.auth.getSession();
     state.user = sessionData?.session?.user || null;
-    state.userEmail = state.user?.email || null;
 
     await loadSupabaseData();
-    if (state.userEmail) {
-      await syncLocalWatchMapToSupabase({ silentIfEmpty: true });
+    if (state.user?.id) {
+      await ensureUserProfileInitialized(state.user);
+      state.activeProfileUserId = state.user.id;
+      syncActiveProfileState();
     }
 
     state.supabase.auth.onAuthStateChange(async (event, session) => {
-      const prevEmail = state.userEmail;
+      const prevUid = state.user?.id || null;
       state.user = session?.user || null;
-      state.userEmail = state.user?.email || null;
-      updateAuthUI();
+      const nextUid = state.user?.id || null;
 
-      if (state.userEmail && !prevEmail && (event === "SIGNED_IN" || event === "TOKEN_REFRESHED")) {
+      if (nextUid && nextUid !== prevUid && (event === "SIGNED_IN" || event === "TOKEN_REFRESHED" || event === "INITIAL_SESSION")) {
         await loadSupabaseData();
-        await syncLocalWatchMapToSupabase({ silentIfEmpty: true });
+        await ensureUserProfileInitialized(state.user);
+        state.activeProfileUserId = nextUid;
+        syncActiveProfileState();
+        updateAuthUI();
+        renderMemberSwitcher();
         renderMovies();
+      } else if (!nextUid && prevUid && event === "SIGNED_OUT") {
+        await loadSupabaseData();
+        state.activeProfileUserId = getDefaultProfile()?.user_id || null;
+        syncActiveProfileState();
+        updateAuthUI();
+        renderMemberSwitcher();
+        renderMovies();
+      } else {
+        updateAuthUI();
+        renderMemberSwitcher();
       }
     });
   } else {
@@ -2508,6 +2597,7 @@ async function initApp() {
   updateMySubscriptionsUI();
   restoreFilterPrefs();
   updateAuthUI();
+  renderMemberSwitcher();
   setTastePanelOpen(false);
   setViewMode(state.viewMode, { persist: false, rerender: false });
   setUnknownWatchedDatePref(state.unknownWatchedDate, { persist: false });
@@ -2580,6 +2670,111 @@ async function fetchAllMoviesPaginated() {
   }
 }
 
+async function fetchUserProfiles() {
+  if (!state.supabase) return { data: [], error: null };
+  const { data, error } = await state.supabase
+    .from("user_profiles")
+    .select("user_id,display_name,avatar_emoji,taste_profile,is_default,updated_at")
+    .order("is_default", { ascending: false })
+    .order("display_name", { ascending: true });
+  return { data: data || [], error };
+}
+
+async function fetchAllWatchStatusPaginated() {
+  if (!state.supabase) return { data: [], error: null };
+  const pageSize = 1000;
+  const allRows = [];
+  let from = 0;
+
+  while (true) {
+    const to = from + pageSize - 1;
+    const { data, error } = await state.supabase
+      .from("user_watch_status")
+      .select("*")
+      .range(from, to);
+    if (error) {
+      return { data: null, error };
+    }
+    const batch = data || [];
+    allRows.push(...batch);
+    if (batch.length < pageSize) {
+      break;
+    }
+    from += pageSize;
+  }
+
+  return { data: allRows, error: null };
+}
+
+async function ensureUserProfileInitialized(user) {
+  if (!state.supabase || !user?.id) return { created: false };
+  const { data: existing, error: checkErr } = await state.supabase
+    .from("user_profiles")
+    .select("user_id,display_name,avatar_emoji,taste_profile,is_default,updated_at")
+    .eq("user_id", user.id)
+    .maybeSingle();
+
+  if (checkErr) {
+    console.warn("user_profiles確認警告:", checkErr);
+    showToast(`プロフィール確認エラー: ${checkErr.message || "取得に失敗しました"}`);
+    return { created: false };
+  }
+
+  if (existing) {
+    const idx = state.profiles.findIndex((p) => p && p.user_id === user.id);
+    if (idx >= 0) {
+      state.profiles[idx] = existing;
+    } else {
+      state.profiles.push(existing);
+    }
+    return { created: false };
+  }
+
+  const neutralTaste =
+    V7.NEUTRAL_TASTE_PROFILE || {
+      critics_weight: 0.4,
+      audience_weight: 0.5,
+      awards_weight: 0.1,
+      genre_weights: {},
+      favorite_directors: [],
+      avoid_directors: [],
+      avoid_director_penalty: -8.0,
+      preferred_decades: [],
+      jp_anime_bonus: 0,
+    };
+
+  const { error: upsertErr } = await state.supabase
+    .from("user_profiles")
+    .upsert(
+      {
+        user_id: user.id,
+        display_name: "新しいメンバー",
+        avatar_emoji: "🍿",
+        taste_profile: neutralTaste,
+        is_default: false,
+        updated_at: new Date().toISOString(),
+      },
+      { onConflict: "user_id", ignoreDuplicates: true }
+    );
+
+  if (upsertErr) {
+    console.error("初回プロフィール登録エラー:", upsertErr);
+    showToast(`初期プロフィール作成エラー: ${upsertErr.message || "権限エラー"}`, { durationMs: 5000 });
+    return { created: false };
+  }
+
+  const profRes = await fetchUserProfiles();
+  if (!profRes.error) {
+    state.profiles = profRes.data;
+  }
+  state.activeProfileUserId = user.id;
+  syncActiveProfileState();
+  updateAuthUI();
+  renderMemberSwitcher();
+  openProfileModal({ isFirstLogin: true });
+  return { created: true };
+}
+
 function mergeWatchEntry(remoteEntry, localEntry) {
   if (!remoteEntry && !localEntry) return null;
   if (!remoteEntry) return normalizeWatchEntry(localEntry);
@@ -2609,10 +2804,101 @@ function mergeWatchEntry(remoteEntry, localEntry) {
   };
 }
 
+function buildGuestMergedWatchMap(remoteUserMap = {}) {
+  const merged = {};
+  for (const [id, remoteEntry] of Object.entries(remoteUserMap || {})) {
+    merged[id] = normalizeWatchEntry(remoteEntry);
+  }
+
+  const tagsCache = loadImpressionTagsCache();
+  const rankCache = loadPersonalRankCache();
+  const watchedAtCache = loadWatchedAtCache();
+  const localMap = loadLocalWatchMap();
+  const validMovieIds = new Set(state.movies.map((m) => m.imdb_id));
+
+  for (const [id, localEntry] of Object.entries(localMap)) {
+    if (!validMovieIds.has(id)) continue;
+    const enrichedLocal = applyCachedFieldsToEntry(id, localEntry, {
+      tagsCache,
+      rankCache,
+      watchedAtCache,
+      allowWatchedAtFallback: !Object.prototype.hasOwnProperty.call(localEntry, "watched_at"),
+    });
+    if (!remoteUserMap[id]) {
+      if (isMeaningfulWatchEntry(enrichedLocal)) {
+        merged[id] = enrichedLocal;
+      }
+      continue;
+    }
+    merged[id] = mergeWatchEntry(remoteUserMap[id], enrichedLocal);
+  }
+
+  for (const [id, rank] of Object.entries(rankCache)) {
+    if (!validMovieIds.has(id)) continue;
+    if (!merged[id]) {
+      merged[id] = normalizeWatchEntry({
+        status: "watched",
+        personal_rank: rank,
+        watched_at: watchedAtCache[id] || null,
+        impression_tags: Array.isArray(tagsCache[id]) ? tagsCache[id] : [],
+      });
+    } else if (merged[id].personal_rank == null) {
+      merged[id].personal_rank = rank;
+    }
+  }
+
+  for (const [id, dtStr] of Object.entries(watchedAtCache)) {
+    if (!validMovieIds.has(id)) continue;
+    if (dtStr === "__CLEARED__") continue;
+    if (!remoteUserMap[id] && merged[id] && !merged[id].watched_at) {
+      merged[id].watched_at = dtStr;
+    }
+  }
+
+  return merged;
+}
+
+function syncActiveProfileState() {
+  const activeProfile = getActiveProfile();
+  if (activeProfile?.user_id) {
+    state.activeProfileUserId = activeProfile.user_id;
+  }
+
+  state.tasteProfile =
+    typeof V7.resolveActiveTasteProfile === "function"
+      ? V7.resolveActiveTasteProfile(activeProfile, state.fallbackTasteProfile)
+      : activeProfile?.taste_profile || state.fallbackTasteProfile;
+
+  const activeUid = state.activeProfileUserId || state.user?.id || "";
+  const remoteUserMap = (activeUid && state.watchMapByUser[activeUid]) || {};
+
+  // ログイン中はゲスト localStorage を一切混ぜない（ユーザー間の完全分離）
+  if (state.user?.id) {
+    state.watchMap = {};
+    for (const [id, entry] of Object.entries(remoteUserMap)) {
+      state.watchMap[id] = normalizeWatchEntry(entry);
+    }
+  } else {
+    const defProfile = getDefaultProfile();
+    const isViewingDefaultWhenLoggedOut = !defProfile || !activeUid || activeUid === defProfile.user_id;
+    if (isViewingDefaultWhenLoggedOut) {
+      state.watchMap = buildGuestMergedWatchMap(remoteUserMap);
+    } else {
+      state.watchMap = {};
+      for (const [id, entry] of Object.entries(remoteUserMap)) {
+        state.watchMap[id] = normalizeWatchEntry(entry);
+      }
+    }
+  }
+
+  state.constellation.initializedOrigin = false;
+}
+
 async function loadSupabaseData() {
-  const [moviesRes, watchRes] = await Promise.all([
+  const [moviesRes, profilesRes, watchRes] = await Promise.all([
     fetchAllMoviesPaginated(),
-    state.supabase.from("user_watch_status").select("*"),
+    fetchUserProfiles(),
+    fetchAllWatchStatusPaginated(),
   ]);
 
   if (moviesRes.error) {
@@ -2632,86 +2918,48 @@ async function loadSupabaseData() {
   }
 
   state.movies = moviesRes.data || [];
-  state.watchMap = {};
-  const tagsCache = loadImpressionTagsCache();
-  const rankCache = loadPersonalRankCache();
-  const watchedAtCache = loadWatchedAtCache();
-  const remoteMap = {};
+
+  if (profilesRes.error) {
+    console.warn("user_profiles取得警告:", profilesRes.error);
+    state.profiles = [];
+  } else {
+    state.profiles = profilesRes.data || [];
+  }
 
   if (watchRes.error) {
     console.warn("user_watch_status取得警告:", watchRes.error);
+    showToast(`視聴記録の読み込みエラー: ${watchRes.error.message || "取得に失敗しました"}`);
   }
 
-  for (const row of watchRes.data || []) {
-    // DB上で watched_at カラムが明示的に null の行はそのまま「日付未設定」として扱う（キャッシュで上書きしない）
-    const hasWatchedAtCol = Object.prototype.hasOwnProperty.call(row, "watched_at");
-    const norm = applyCachedFieldsToEntry(row.imdb_id, row, {
-      tagsCache,
-      rankCache,
-      watchedAtCache,
-      allowWatchedAtFallback: !hasWatchedAtCol,
-    });
-    remoteMap[row.imdb_id] = norm;
-  }
-
-  const localMap = loadLocalWatchMap();
-  const validMovieIds = new Set(state.movies.map((m) => m.imdb_id));
-
-  for (const [id, remoteEntry] of Object.entries(remoteMap)) {
-    state.watchMap[id] = remoteEntry;
-  }
-
-  // ブラウザ(localStorage)へ保存された記録・順位・視聴日をマージして確実に復元
-  for (const [id, localEntry] of Object.entries(localMap)) {
-    if (!validMovieIds.has(id)) continue;
-    const enrichedLocal = applyCachedFieldsToEntry(id, localEntry, {
-      tagsCache,
-      rankCache,
-      watchedAtCache,
-      allowWatchedAtFallback: !Object.prototype.hasOwnProperty.call(localEntry, "watched_at"),
-    });
-    if (!remoteMap[id]) {
-      if (isMeaningfulWatchEntry(enrichedLocal)) {
-        state.watchMap[id] = enrichedLocal;
-      }
-      continue;
+  const rawRows = watchRes.data || [];
+  const grouped =
+    typeof V7.groupWatchStatusByUser === "function" ? V7.groupWatchStatusByUser(rawRows) : {};
+  const normalizedByUser = {};
+  for (const [uid, mapObj] of Object.entries(grouped)) {
+    normalizedByUser[uid] = {};
+    for (const [imdbId, row] of Object.entries(mapObj || {})) {
+      normalizedByUser[uid][imdbId] = normalizeWatchEntry(row);
     }
-    state.watchMap[id] = mergeWatchEntry(remoteMap[id], enrichedLocal);
   }
+  state.watchMapByUser = normalizedByUser;
 
-  // personal_rank / watched_at キャッシュにあってremote/localどちらにも未登録・未設定のIDも復元
-  for (const [id, rank] of Object.entries(rankCache)) {
-    if (!validMovieIds.has(id)) continue;
-    if (!state.watchMap[id]) {
-      state.watchMap[id] = normalizeWatchEntry({
-        status: "watched",
-        personal_rank: rank,
-        watched_at: watchedAtCache[id] || null,
-        impression_tags: Array.isArray(tagsCache[id]) ? tagsCache[id] : [],
-      });
-    } else if (state.watchMap[id].personal_rank == null) {
-      state.watchMap[id].personal_rank = rank;
+  if (state.user?.id) {
+    state.activeProfileUserId = state.user.id;
+  } else {
+    const defProfile = getDefaultProfile();
+    if (!state.activeProfileUserId || !state.profiles.some((p) => p?.user_id === state.activeProfileUserId)) {
+      state.activeProfileUserId = defProfile?.user_id || null;
     }
   }
 
-  // 未登録の行のみ watchedAtCache を補完（remoteに存在し watched_at: null の行は日付未設定を尊重）
-  for (const [id, dtStr] of Object.entries(watchedAtCache)) {
-    if (!validMovieIds.has(id)) continue;
-    if (dtStr === "__CLEARED__") continue;
-    if (!remoteMap[id] && state.watchMap[id] && !state.watchMap[id].watched_at) {
-      state.watchMap[id].watched_at = dtStr;
-    }
-  }
-
-  // Supabase側から返ってきた最新の personal_rank / watched_at もキャッシュと双方向同期
-  syncLocalStorageBackupsForWatchMap(state.watchMap);
+  syncActiveProfileState();
 }
 
 async function upsertWatchRowsWithColumnFallback(rows) {
   let currentRows = rows.map((r) => ({ ...r }));
   let res = await state.supabase
     .from("user_watch_status")
-    .upsert(currentRows, { onConflict: "imdb_id" });
+    .upsert(currentRows, { onConflict: "user_id,imdb_id" });
 
   const fallbackCols = ["personal_rank", "watched_at", "impression_tags"];
   const omitted = [];
@@ -2730,82 +2978,105 @@ async function upsertWatchRowsWithColumnFallback(rows) {
     });
     res = await state.supabase
       .from("user_watch_status")
-      .upsert(currentRows, { onConflict: "imdb_id" });
+      .upsert(currentRows, { onConflict: "user_id,imdb_id" });
   }
 
   return { ...res, omittedColumns: omitted };
 }
 
-async function syncLocalWatchMapToSupabase({ silentIfEmpty = false } = {}) {
-  if (state.isDemo || !state.supabase || !state.userEmail || state.isSyncingLocalToCloud) {
-    return;
-  }
-  const localMap = loadLocalWatchMap();
-  const validMovieIds = new Set(state.movies.map((m) => m.imdb_id));
-  const pendingPayloads = [];
+function switchActiveMember(targetUserId) {
+  if (!targetUserId || targetUserId === state.activeProfileUserId) return;
+  state.activeProfileUserId = targetUserId;
+  syncActiveProfileState();
+  renderMemberSwitcher();
+  renderMovies();
+}
 
-  for (const [imdbId, localEntry] of Object.entries(localMap)) {
-    if (!validMovieIds.has(imdbId)) continue;
-    if (!isMeaningfulWatchEntry(localEntry)) continue;
-    pendingPayloads.push({
-      imdb_id: imdbId,
-      status: localEntry.status || "unwatched",
-      my_rating: localEntry.my_rating != null ? Number(localEntry.my_rating) : null,
-      personal_rank: normalizePersonalRank(localEntry.personal_rank),
-      watched_at: normalizeWatchedAt(localEntry.watched_at),
-      impression_tags: Array.isArray(localEntry.impression_tags) ? localEntry.impression_tags : [],
-      memo: localEntry.memo ? String(localEntry.memo) : null,
-      updated_at: localEntry.updated_at || new Date().toISOString(),
-    });
-  }
+function renderMemberSwitcher() {
+  const bar = document.getElementById("member-switcher-bar");
+  const banner = document.getElementById("readonly-member-banner");
 
-  if (pendingPayloads.length === 0) {
-    if (!silentIfEmpty) {
-      showToast("クラウド同期完了：未同期のローカル記録はありません。");
-    }
-    return;
-  }
-
-  state.isSyncingLocalToCloud = true;
-  try {
-    const { error, omittedColumns } = await upsertWatchRowsWithColumnFallback(pendingPayloads);
-    if (!error) {
-      if (!omittedColumns || omittedColumns.length === 0) {
-        saveLocalWatchMap({});
-      }
-      for (const p of pendingPayloads) {
-        state.watchMap[p.imdb_id] = normalizeWatchEntry(p);
-      }
-      syncLocalStorageBackupsForWatchMap(state.watchMap);
-      showToast(`ブラウザに保存されていた ${pendingPayloads.length} 件の記録をクラウドへ同期しました`);
+  if (bar) {
+    if (state.isDemo || !Array.isArray(state.profiles) || state.profiles.length < 2) {
+      bar.classList.add("hidden");
+      bar.innerHTML = "";
     } else {
-      console.error("ローカル記録の同期エラー:", error);
-      showToast(`クラウド同期エラー: ${error.message || "権限または通信エラー"}`);
+      const activeUid = state.activeProfileUserId || getDefaultProfile()?.user_id || "";
+      const loggedUid = state.user?.id || "";
+      bar.classList.remove("hidden");
+      bar.innerHTML = `
+        <span class="member-switcher-label">👤 表示:</span>
+        <div class="member-chips-scroll">
+          ${state.profiles
+            .map((p) => {
+              const uid = String(p.user_id || "");
+              const isActive = uid === activeUid;
+              const isSelf = loggedUid && uid === loggedUid;
+              const emoji = escapeHtml(p.avatar_emoji || "🎬");
+              const name = escapeHtml(p.display_name || "メンバー");
+              return `<button type="button" class="member-chip ${isActive ? "active" : ""}" data-member-uid="${escapeHtml(uid)}" aria-pressed="${isActive}">${emoji} ${name}${isSelf ? `<span class="member-self-tag">自分</span>` : ""}</button>`;
+            })
+            .join("")}
+        </div>
+      `;
     }
-  } finally {
-    state.isSyncingLocalToCloud = false;
+  }
+
+  if (banner) {
+    const readOnly = isCurrentViewReadOnly();
+    const activeProfile = getActiveProfile();
+    if (!state.isDemo && readOnly && activeProfile) {
+      const emoji = escapeHtml(activeProfile.avatar_emoji || "🎬");
+      const name = escapeHtml(activeProfile.display_name || "メンバー");
+      const backLabel = state.user?.id ? "自分の記録へ戻す" : "メイン表示へ戻す";
+      banner.classList.remove("hidden");
+      banner.innerHTML = `
+        <span class="readonly-banner-text">👀 ${emoji} ${name} のリストを閲覧中</span>
+        <button id="switch-back-self-btn" type="button" class="btn btn-secondary btn-xs">${backLabel}</button>
+      `;
+    } else {
+      banner.classList.add("hidden");
+      banner.innerHTML = "";
+    }
   }
 }
 
 function updateAuthUI() {
   const badge = document.getElementById("auth-status-badge");
+  const profileBtn = document.getElementById("profile-settings-btn");
   const btn = document.getElementById("auth-btn");
   if (state.isDemo) {
-    badge.textContent = "ブラウザ保存";
-    badge.className = "badge badge-muted";
-    btn.textContent = "Demo";
-    btn.disabled = true;
+    if (badge) {
+      badge.classList.remove("hidden");
+      badge.textContent = "ブラウザ保存";
+      badge.className = "badge badge-muted";
+    }
+    if (profileBtn) profileBtn.classList.add("hidden");
+    if (btn) {
+      btn.textContent = "Demo";
+      btn.disabled = true;
+    }
     return;
   }
-  btn.disabled = false;
-  if (state.user) {
-    badge.textContent = `同期中: ${state.userEmail || state.user.email}`;
-    badge.className = "badge badge-flatrate";
-    btn.textContent = "ログアウト";
+  if (btn) btn.disabled = false;
+  if (state.user?.id) {
+    const ownProfile = state.profiles.find((p) => p && p.user_id === state.user.id);
+    const emoji = ownProfile?.avatar_emoji || "🎬";
+    const name = ownProfile?.display_name || "メンバー";
+    if (badge) badge.classList.add("hidden");
+    if (profileBtn) {
+      profileBtn.classList.remove("hidden");
+      profileBtn.textContent = `${emoji} ${name}`;
+    }
+    if (btn) btn.textContent = "ログアウト";
   } else {
-    badge.textContent = "ブラウザ保存モード";
-    badge.className = "badge badge-muted";
-    btn.textContent = "🔒 同期ログイン";
+    if (profileBtn) profileBtn.classList.add("hidden");
+    if (badge) {
+      badge.classList.remove("hidden");
+      badge.textContent = "閲覧モード";
+      badge.className = "badge badge-muted";
+    }
+    if (btn) btn.textContent = "🔒 ログイン";
   }
 }
 
@@ -3152,8 +3423,22 @@ function getFilteredMovies() {
       if (!targetList.some((p) => p.toLowerCase().includes(provNorm))) return false;
     }
 
-    const wStatus = state.watchMap[m.imdb_id]?.status || "unwatched";
-    if (watch !== "all" && wStatus !== watch) return false;
+    if (watch === "family_all_unwatched" || watch === "family_any_watchlist") {
+      const activeUid = state.activeProfileUserId || state.user?.id || "__local__";
+      const memberIds =
+        state.profiles.length > 0
+          ? state.profiles.map((p) => p?.user_id).filter(Boolean)
+          : [activeUid];
+      const effectiveMapByUser = { ...state.watchMapByUser, [activeUid]: state.watchMap };
+      if (typeof V7.matchesFamilyWatchFilter === "function") {
+        if (!V7.matchesFamilyWatchFilter(m.imdb_id, watch, effectiveMapByUser, memberIds)) {
+          return false;
+        }
+      }
+    } else {
+      const wStatus = state.watchMap[m.imdb_id]?.status || "unwatched";
+      if (watch !== "all" && wStatus !== watch) return false;
+    }
 
     if (V7.matchesVibeFilter && !V7.matchesVibeFilter(m, state.vibeFilter)) {
       return false;
@@ -3218,19 +3503,21 @@ function renderQuickBar(movie, watchEntry, { compact = false } = {}) {
   const myRating = watchEntry?.my_rating != null ? Number(watchEntry.my_rating) : 0;
   const isWatchlist = status === "watchlist";
   const isWatched = status === "watched";
+  const readOnly = isCurrentViewReadOnly();
+  const disabledAttr = readOnly ? "disabled aria-disabled=\"true\"" : "";
 
   const starsHtml = [1, 2, 3, 4, 5]
     .map((n) => {
       const filled = myRating >= n;
-      return `<button type="button" class="quick-star-btn ${filled ? "filled" : ""}" data-quick-action="rate" data-rating="${n}" data-imdb-id="${escapeHtml(movie.imdb_id)}" aria-label="★${n}を付ける" title="★${n}（視聴済み）">★</button>`;
+      return `<button type="button" class="quick-star-btn ${filled ? "filled" : ""}" data-quick-action="rate" data-rating="${n}" data-imdb-id="${escapeHtml(movie.imdb_id)}" aria-label="★${n}を付ける" title="${readOnly ? "閲覧専用モード" : `★${n}（視聴済み）`}" ${disabledAttr}>★</button>`;
     })
     .join("");
 
   return `
-    <div class="card-quick-bar ${compact ? "is-compact" : ""}" data-quick-bar="true">
+    <div class="card-quick-bar ${compact ? "is-compact" : ""} ${readOnly ? "is-readonly" : ""}" data-quick-bar="true">
       <div class="quick-status-group">
-        <button type="button" class="quick-btn ${isWatchlist ? "active-watchlist" : ""}" data-quick-action="watchlist" data-imdb-id="${escapeHtml(movie.imdb_id)}" title="観たいリストをトグル">🔖${compact ? "" : " 観たい"}</button>
-        <button type="button" class="quick-btn ${isWatched ? "active-watched" : ""}" data-quick-action="watched" data-imdb-id="${escapeHtml(movie.imdb_id)}" title="視聴済みをトグル">👁${compact ? "" : " 観た"}</button>
+        <button type="button" class="quick-btn ${isWatchlist ? "active-watchlist" : ""}" data-quick-action="watchlist" data-imdb-id="${escapeHtml(movie.imdb_id)}" title="${readOnly ? "閲覧専用モード" : "観たいリストをトグル"}" ${disabledAttr}>🔖${compact ? "" : " 観たい"}</button>
+        <button type="button" class="quick-btn ${isWatched ? "active-watched" : ""}" data-quick-action="watched" data-imdb-id="${escapeHtml(movie.imdb_id)}" title="${readOnly ? "閲覧専用モード" : "視聴済みをトグル"}" ${disabledAttr}>👁${compact ? "" : " 観た"}</button>
       </div>
       <div class="quick-stars-group" role="group" aria-label="ワンタッチ星評価">
         ${starsHtml}
@@ -3624,7 +3911,7 @@ function notifyMissingColumnHintOnce(omittedColumns) {
 }
 
 function requireLoginForRankingAction() {
-  if (!state.isDemo && !state.userEmail) {
+  if (!state.isDemo && !state.user?.id) {
     showToast("順位を保存するにはログインしてください", {
       actionLabel: "ログイン",
       onAction: openAuthModal,
@@ -3633,29 +3920,15 @@ function requireLoginForRankingAction() {
     openAuthModal();
     return false;
   }
+  if (isCurrentViewReadOnly()) {
+    showToast("他のメンバーのリスト閲覧中は編集できません");
+    return false;
+  }
   return true;
 }
 
-async function upsertWatchStatus(payload) {
-  const normalized = normalizeWatchEntry(payload);
-  saveImpressionTagsCache(payload.imdb_id, normalized.impression_tags);
-  savePersonalRankCacheEntry(payload.imdb_id, normalized.personal_rank);
-  saveWatchedAtCacheEntry(payload.imdb_id, normalized.watched_at);
-  state.watchMap[payload.imdb_id] = normalized;
-
-  if (state.isDemo) {
-    saveLocalWatchMap(state.watchMap);
-    return { error: null, mode: "local", omittedColumns: [] };
-  }
-
-  // 未ログイン時は即座にブラウザ(localStorage)へ保存して操作を止めない
-  if (!state.userEmail) {
-    saveLocalWatchEntry(payload.imdb_id, normalized);
-    return { error: null, mode: "local", omittedColumns: [] };
-  }
-
-  const rowPayload = {
-    imdb_id: payload.imdb_id,
+function buildPerUserUpsertRow(userId, imdbId, normalized) {
+  const fields = {
     status: normalized.status,
     my_rating: normalized.my_rating,
     personal_rank: normalized.personal_rank,
@@ -3664,27 +3937,54 @@ async function upsertWatchStatus(payload) {
     memo: normalized.memo ? String(normalized.memo) : null,
     updated_at: normalized.updated_at || new Date().toISOString(),
   };
+  if (typeof V7.buildWatchStatusUpsertPayload === "function") {
+    return V7.buildWatchStatusUpsertPayload(userId, imdbId, fields);
+  }
+  if (!userId || !imdbId) {
+    throw new Error("user_id and imdb_id are required");
+  }
+  return { ...fields, user_id: userId, imdb_id: imdbId };
+}
 
+async function upsertWatchStatus(payload) {
+  if (isCurrentViewReadOnly()) {
+    return { error: new Error("他のメンバーのリスト閲覧中は編集できません"), mode: "readonly", omittedColumns: [] };
+  }
+
+  const normalized = normalizeWatchEntry(payload);
+
+  if (state.isDemo) {
+    saveImpressionTagsCache(payload.imdb_id, normalized.impression_tags);
+    savePersonalRankCacheEntry(payload.imdb_id, normalized.personal_rank);
+    saveWatchedAtCacheEntry(payload.imdb_id, normalized.watched_at);
+    state.watchMap[payload.imdb_id] = normalized;
+    saveLocalWatchMap(state.watchMap);
+    return { error: null, mode: "local", omittedColumns: [] };
+  }
+
+  // 未ログイン（かつデフォルトメンバー閲覧）時のみブラウザ(localStorage)へ一時保存
+  if (!state.user?.id) {
+    saveImpressionTagsCache(payload.imdb_id, normalized.impression_tags);
+    savePersonalRankCacheEntry(payload.imdb_id, normalized.personal_rank);
+    saveWatchedAtCacheEntry(payload.imdb_id, normalized.watched_at);
+    state.watchMap[payload.imdb_id] = normalized;
+    saveLocalWatchEntry(payload.imdb_id, normalized);
+    return { error: null, mode: "local", omittedColumns: [] };
+  }
+
+  const uid = state.user.id;
+  if (!state.watchMapByUser[uid]) state.watchMapByUser[uid] = {};
+  state.watchMapByUser[uid][payload.imdb_id] = normalized;
+  state.watchMap[payload.imdb_id] = normalized;
+
+  const rowPayload = buildPerUserUpsertRow(uid, payload.imdb_id, normalized);
   const { error, omittedColumns } = await upsertWatchRowsWithColumnFallback([rowPayload]);
 
   if (error) {
-    // クラウド失敗時もローカルバックアップは保持
-    saveLocalWatchEntry(payload.imdb_id, normalized);
+    console.error("user_watch_status保存エラー:", error);
     return { error, mode: "error", omittedColumns: omittedColumns || [] };
   }
 
-  if (omittedColumns && omittedColumns.length > 0) {
-    // DBに新カラム未追加時はブラウザキャッシュ・ローカルにも確実に保持
-    saveLocalWatchEntry(payload.imdb_id, normalized);
-    notifyMissingColumnHintOnce(omittedColumns);
-  } else {
-    // クラウド保存が完全成功したらローカル未同期キューから対象IDを除去
-    const localMap = loadLocalWatchMap();
-    if (localMap[payload.imdb_id]) {
-      delete localMap[payload.imdb_id];
-      saveLocalWatchMap(localMap);
-    }
-  }
   return { error: null, mode: "cloud", omittedColumns: omittedColumns || [] };
 }
 
@@ -3692,76 +3992,59 @@ async function persistWatchEntriesBatch(entries) {
   if (!Array.isArray(entries) || entries.length === 0) {
     return { error: null, mode: "local", omittedColumns: [] };
   }
+  if (isCurrentViewReadOnly()) {
+    return { error: new Error("他のメンバーのリスト閲覧中は編集できません"), mode: "readonly", omittedColumns: [] };
+  }
 
   const nowIso = new Date().toISOString();
   const normalizedList = entries.map((item) => {
     const norm = normalizeWatchEntry({ ...item, updated_at: item.updated_at || nowIso });
-    saveImpressionTagsCache(norm.imdb_id, norm.impression_tags);
-    savePersonalRankCacheEntry(norm.imdb_id, norm.personal_rank);
-    saveWatchedAtCacheEntry(norm.imdb_id, norm.watched_at);
     state.watchMap[norm.imdb_id] = norm;
     return norm;
   });
 
   if (state.isDemo) {
+    for (const norm of normalizedList) {
+      saveImpressionTagsCache(norm.imdb_id, norm.impression_tags);
+      savePersonalRankCacheEntry(norm.imdb_id, norm.personal_rank);
+      saveWatchedAtCacheEntry(norm.imdb_id, norm.watched_at);
+    }
     saveLocalWatchMap(state.watchMap);
     return { error: null, mode: "local", omittedColumns: [] };
   }
 
-  if (!state.userEmail) {
+  if (!state.user?.id) {
     const localMap = loadLocalWatchMap();
     for (const norm of normalizedList) {
+      saveImpressionTagsCache(norm.imdb_id, norm.impression_tags);
+      savePersonalRankCacheEntry(norm.imdb_id, norm.personal_rank);
+      saveWatchedAtCacheEntry(norm.imdb_id, norm.watched_at);
       localMap[norm.imdb_id] = norm;
     }
     saveLocalWatchMap(localMap);
     return { error: null, mode: "local", omittedColumns: [] };
   }
 
-  const payloads = normalizedList.map((norm) => ({
-    imdb_id: norm.imdb_id,
-    status: norm.status,
-    my_rating: norm.my_rating,
-    personal_rank: norm.personal_rank,
-    watched_at: norm.watched_at,
-    impression_tags: norm.impression_tags,
-    memo: norm.memo ? String(norm.memo) : null,
-    updated_at: norm.updated_at,
-  }));
+  const uid = state.user.id;
+  if (!state.watchMapByUser[uid]) state.watchMapByUser[uid] = {};
+  for (const norm of normalizedList) {
+    state.watchMapByUser[uid][norm.imdb_id] = norm;
+  }
 
+  const payloads = normalizedList.map((norm) => buildPerUserUpsertRow(uid, norm.imdb_id, norm));
   const { error, omittedColumns } = await upsertWatchRowsWithColumnFallback(payloads);
   if (error) {
-    const localMap = loadLocalWatchMap();
-    for (const norm of normalizedList) {
-      localMap[norm.imdb_id] = norm;
-    }
-    saveLocalWatchMap(localMap);
+    console.error("user_watch_status一括保存エラー:", error);
     return { error, mode: "error", omittedColumns: omittedColumns || [] };
   }
 
-  if (omittedColumns && omittedColumns.length > 0) {
-    const localMap = loadLocalWatchMap();
-    for (const norm of normalizedList) {
-      localMap[norm.imdb_id] = norm;
-    }
-    saveLocalWatchMap(localMap);
-    notifyMissingColumnHintOnce(omittedColumns);
-  } else {
-    const localMap = loadLocalWatchMap();
-    let modifiedLocal = false;
-    for (const norm of normalizedList) {
-      if (localMap[norm.imdb_id]) {
-        delete localMap[norm.imdb_id];
-        modifiedLocal = true;
-      }
-    }
-    if (modifiedLocal) {
-      saveLocalWatchMap(localMap);
-    }
-  }
   return { error: null, mode: "cloud", omittedColumns: omittedColumns || [] };
 }
 
 async function applyRankedOrder(orderedImdbIds, removedImdbIds = []) {
+  if (isCurrentViewReadOnly()) {
+    return { error: new Error("閲覧専用モードです"), mode: "readonly", omittedColumns: [] };
+  }
   const movieMap = new Map(state.movies.map((m) => [m.imdb_id, m]));
   const updatedEntries = [];
   const nowIso = new Date().toISOString();
@@ -3794,9 +4077,15 @@ async function applyRankedOrder(orderedImdbIds, removedImdbIds = []) {
   }
 
   for (const entry of updatedEntries) {
-    state.watchMap[entry.imdb_id] = normalizeWatchEntry(entry);
-    savePersonalRankCacheEntry(entry.imdb_id, entry.personal_rank);
-    saveWatchedAtCacheEntry(entry.imdb_id, entry.watched_at);
+    const norm = normalizeWatchEntry(entry);
+    state.watchMap[entry.imdb_id] = norm;
+    if (state.user?.id) {
+      if (!state.watchMapByUser[state.user.id]) state.watchMapByUser[state.user.id] = {};
+      state.watchMapByUser[state.user.id][entry.imdb_id] = norm;
+    } else {
+      savePersonalRankCacheEntry(entry.imdb_id, entry.personal_rank);
+      saveWatchedAtCacheEntry(entry.imdb_id, entry.watched_at);
+    }
   }
 
   renderMovies();
@@ -3811,7 +4100,7 @@ function notifyLocalSaveOnce() {
     }
     return;
   }
-  showToast("ブラウザに保存しました（クラウド同期するにはログイン）", {
+  showToast("ブラウザに一時保存しました（クラウド同期するにはログイン）", {
     actionLabel: "ログイン",
     onAction: openAuthModal,
     durationMs: 3600,
@@ -3819,6 +4108,11 @@ function notifyLocalSaveOnce() {
 }
 
 async function handleQuickAction(action, imdbId, ratingValue = null) {
+  if (isCurrentViewReadOnly()) {
+    showToast("他のメンバーのリスト閲覧中は編集できません");
+    return;
+  }
+
   const prev = normalizeWatchEntry(state.watchMap[imdbId]);
   let nextStatus = prev.status;
   let nextRating = prev.my_rating;
@@ -3863,22 +4157,25 @@ async function handleQuickAction(action, imdbId, ratingValue = null) {
     updated_at: new Date().toISOString(),
   };
 
-  // Optimistic UI: 先にローカル状態を更新して即座に再描画
-  state.watchMap[imdbId] = normalizeWatchEntry(payload);
-  if (state.isDemo || !state.userEmail) {
+  // Optimistic UI: 先に状態を更新して即座に再描画
+  const norm = normalizeWatchEntry(payload);
+  state.watchMap[imdbId] = norm;
+  if (state.user?.id) {
+    if (!state.watchMapByUser[state.user.id]) state.watchMapByUser[state.user.id] = {};
+    state.watchMapByUser[state.user.id][imdbId] = norm;
+  } else {
     saveLocalWatchEntry(imdbId, payload);
+    savePersonalRankCacheEntry(imdbId, payload.personal_rank);
+    saveWatchedAtCacheEntry(imdbId, payload.watched_at, { explicitClear: payload.watched_at == null });
   }
-  savePersonalRankCacheEntry(imdbId, payload.personal_rank);
-  saveWatchedAtCacheEntry(imdbId, payload.watched_at, { explicitClear: payload.watched_at == null });
   renderMovies();
 
   const { error, mode } = await upsertWatchStatus(payload);
   if (error) {
-    // クラウド保存に失敗した場合はローカルには保持しつつエラー内容を明示通知
-    showToast(`クラウド保存エラー（ブラウザに一時保存済み）: ${error.message || "RLS権限/通信エラー"}`, {
-      actionLabel: "ログイン",
-      onAction: openAuthModal,
-      durationMs: 4500,
+    showToast(`クラウド保存エラー: ${error.message || "RLS権限/通信エラー"}`, {
+      actionLabel: state.user?.id ? null : "ログイン",
+      onAction: state.user?.id ? null : openAuthModal,
+      durationMs: 4800,
     });
     return;
   }
@@ -4317,9 +4614,10 @@ function renderRankingView() {
     return;
   }
 
+  const readOnly = isCurrentViewReadOnly();
   const bannerEl = document.getElementById("ranking-unranked-banner");
   if (bannerEl) {
-    if (unrankedFiveStars.length > 0) {
+    if (unrankedFiveStars.length > 0 && !readOnly) {
       bannerEl.classList.remove("hidden");
       bannerEl.innerHTML = `
         <div class="ranking-banner-text">
@@ -4399,14 +4697,15 @@ function renderRankingView() {
   const buildActionButtons = (m, globalIdx) => {
     const isFirstGlobal = globalIdx <= 0;
     const isLastGlobal = globalIdx < 0 || globalIdx >= rankedList.length - 1;
-    const disableMove = !isAllPeriod;
+    const disableMove = readOnly || !isAllPeriod;
+    const disableEdit = readOnly ? "disabled" : "";
     return `
       <div class="ranking-move-btns">
-        <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="up" data-imdb-id="${escapeHtml(m.imdb_id)}" ${disableMove || isFirstGlobal ? "disabled" : ""} title="${disableMove ? "全期間表示で上下入替可" : "1つ上へ"}">↑</button>
-        <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="down" data-imdb-id="${escapeHtml(m.imdb_id)}" ${disableMove || isLastGlobal ? "disabled" : ""} title="${disableMove ? "全期間表示で上下入替可" : "1つ下へ"}">↓</button>
+        <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="up" data-imdb-id="${escapeHtml(m.imdb_id)}" ${disableMove || isFirstGlobal ? "disabled" : ""} title="${readOnly ? "閲覧専用モード" : disableMove ? "全期間表示で上下入替可" : "1つ上へ"}">↑</button>
+        <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="down" data-imdb-id="${escapeHtml(m.imdb_id)}" ${disableMove || isLastGlobal ? "disabled" : ""} title="${readOnly ? "閲覧専用モード" : disableMove ? "全期間表示で上下入替可" : "1つ下へ"}">↓</button>
       </div>
-      <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="rebattle" data-imdb-id="${escapeHtml(m.imdb_id)}" title="2択バトルで順位を決め直す">⚔️ 再戦</button>
-      <button type="button" class="btn btn-ghost ranking-act-btn ranking-remove-btn" data-rank-action="remove" data-imdb-id="${escapeHtml(m.imdb_id)}" title="ランキングから外す（★評価は保持）">外す</button>
+      <button type="button" class="btn btn-secondary ranking-act-btn" data-rank-action="rebattle" data-imdb-id="${escapeHtml(m.imdb_id)}" ${disableEdit} title="${readOnly ? "閲覧専用モード" : "2択バトルで順位を決め直す"}">⚔️ 再戦</button>
+      <button type="button" class="btn btn-ghost ranking-act-btn ranking-remove-btn" data-rank-action="remove" data-imdb-id="${escapeHtml(m.imdb_id)}" ${disableEdit} title="${readOnly ? "閲覧専用モード" : "ランキングから外す（★評価は保持）"}">外す</button>
     `;
   };
 
@@ -4745,8 +5044,13 @@ function openMovieModal(imdbId) {
   if (!m) return;
   const w = normalizeWatchEntry(state.watchMap[imdbId]);
   const jp = m.jp_providers || { flatrate: [], rent: [], buy: [], link: null };
-  const isCloudLoggedIn = !state.isDemo && Boolean(state.userEmail);
-  const canWrite = true;
+  const isCloudLoggedIn = !state.isDemo && Boolean(state.user?.id);
+  const readOnly = isCurrentViewReadOnly();
+  const canWrite = !readOnly;
+  const activeProfile = getActiveProfile();
+  const activeMemberLabel = activeProfile
+    ? `${activeProfile.avatar_emoji || "🎬"} ${activeProfile.display_name || "メンバー"}`
+    : "あなた";
   const userSignals = buildUserPreferenceSignals();
   const matchScore = computeMatchScore(m, state.tasteProfile, userSignals);
   const currentRank = normalizePersonalRank(w.personal_rank);
@@ -4775,12 +5079,47 @@ function openMovieModal(imdbId) {
     `;
   }).join("");
 
-  const syncHintHtml = isCloudLoggedIn
-    ? `<span class="watch-sync-hint">☁️ クラウド同期ON</span>`
-    : `<span class="watch-sync-hint">💾 ブラウザ保存（ログインでクラウド同期）</span>`;
+  const syncHintHtml = readOnly
+    ? `<span class="watch-sync-hint is-readonly">👀 ${escapeHtml(activeMemberLabel)} の記録を閲覧中（編集不可）</span>`
+    : isCloudLoggedIn
+      ? `<span class="watch-sync-hint">☁️ クラウド同期ON</span>`
+      : `<span class="watch-sync-hint">💾 ブラウザ一時保存（ログインでクラウド同期）</span>`;
 
   const battleBtnLabel =
     currentRank != null ? `🏆 現在 ${currentRank}位（⚔️ 再戦する）` : "⚔️ 順位を決める";
+
+  const currentProfileUid = state.activeProfileUserId || state.user?.id || activeProfile?.user_id || "";
+  const familyReactions =
+    !state.isDemo && typeof V7.getOtherFamilyReactions === "function"
+      ? V7.getOtherFamilyReactions(imdbId, currentProfileUid, state.profiles, state.watchMapByUser)
+      : [];
+
+  const familyReactionsHtml =
+    familyReactions.length > 0
+      ? `
+      <div id="modal-family-reactions" class="modal-family-reactions">
+        <h3 class="family-reactions-title">👥 家族の反応</h3>
+        <div class="family-reactions-list">
+          ${familyReactions
+            .map((r) => {
+              const statusPart =
+                r.rating != null
+                  ? `★${r.rating}`
+                  : r.status === "watched"
+                    ? "✓ 視聴済み"
+                    : "🔖 観たい";
+              const tagsPart =
+                r.impression_tags && r.impression_tags.length > 0
+                  ? ` <span class="family-reaction-tags">[${escapeHtml(r.impression_tags.join("・"))}]</span>`
+                  : "";
+              const memoPart = r.memo ? `「${escapeHtml(r.memo)}」` : "";
+              return `<div class="family-reaction-item"><span class="family-reaction-member">${escapeHtml(r.avatar_emoji)} ${escapeHtml(r.display_name)}</span>：<span class="family-reaction-score">${escapeHtml(statusPart)}</span>${tagsPart}${memoPart ? `<span class="family-reaction-memo">${memoPart}</span>` : ""}</div>`;
+            })
+            .join("")}
+        </div>
+      </div>
+    `
+      : "";
 
   const similarPicks = getSimilarUnwatchedMovies(m, state.movies, state.watchMap, state.tasteProfile, 3);
   const similarSectionHtml =
@@ -4820,6 +5159,7 @@ function openMovieModal(imdbId) {
   const modalRent = normalizeProviderList(jp.rent);
   const voteText = typeof V7.formatVoteCountJa === "function" ? V7.formatVoteCountJa(m.imdb_votes) : "";
   const isHiddenGem = Boolean(state._hiddenGemBadgeSet?.has(m.imdb_id));
+  const disabledAttr = canWrite ? "" : "disabled";
 
   const modalBody = document.getElementById("modal-body");
   modalBody.innerHTML = `
@@ -4884,27 +5224,27 @@ function openMovieModal(imdbId) {
         </div>
       </div>
 
-      <div class="watch-controls">
+      <div class="watch-controls ${readOnly ? "is-readonly" : ""}">
         <div class="watch-controls-header">
-          <strong>あなたの視聴記録</strong>
+          <strong>${readOnly ? `${escapeHtml(activeMemberLabel)} の視聴記録` : "あなたの視聴記録"}</strong>
           ${syncHintHtml}
         </div>
         <div class="status-buttons">
-          <button type="button" class="btn btn-secondary ${w.status === "unwatched" ? "active" : ""}" data-status="unwatched">未視聴</button>
-          <button type="button" class="btn btn-secondary ${w.status === "watchlist" ? "active" : ""}" data-status="watchlist">観たい</button>
-          <button type="button" class="btn btn-secondary ${w.status === "watched" ? "active" : ""}" data-status="watched">視聴済み</button>
-          <select id="modal-rating" style="width:auto">
+          <button type="button" class="btn btn-secondary ${w.status === "unwatched" ? "active" : ""}" data-status="unwatched" ${disabledAttr}>未視聴</button>
+          <button type="button" class="btn btn-secondary ${w.status === "watchlist" ? "active" : ""}" data-status="watchlist" ${disabledAttr}>観たい</button>
+          <button type="button" class="btn btn-secondary ${w.status === "watched" ? "active" : ""}" data-status="watched" ${disabledAttr}>視聴済み</button>
+          <select id="modal-rating" style="width:auto" ${disabledAttr}>
             <option value="">自分評価なし</option>
             ${[5, 4, 3, 2, 1].map((n) => `<option value="${n}" ${Number(w.my_rating) === n ? "selected" : ""}>★${n}</option>`).join("")}
           </select>
-          <button id="modal-battle-btn" type="button" class="btn btn-secondary modal-battle-btn" data-imdb-id="${escapeHtml(imdbId)}">${escapeHtml(battleBtnLabel)}</button>
+          <button id="modal-battle-btn" type="button" class="btn btn-secondary modal-battle-btn" data-imdb-id="${escapeHtml(imdbId)}" ${disabledAttr}>${escapeHtml(battleBtnLabel)}</button>
         </div>
 
         <div class="modal-watched-at-row">
           <label for="modal-watched-at">📅 視聴日</label>
           <div class="modal-watched-at-inputs">
-            <input id="modal-watched-at" type="date" value="${escapeHtml(w.watched_at || "")}" />
-            <button id="modal-clear-watched-at-btn" type="button" class="btn btn-ghost btn-sm">クリア</button>
+            <input id="modal-watched-at" type="date" value="${escapeHtml(w.watched_at || "")}" ${disabledAttr} />
+            <button id="modal-clear-watched-at-btn" type="button" class="btn btn-ghost btn-sm" ${disabledAttr}>クリア</button>
           </div>
         </div>
 
@@ -4913,9 +5253,11 @@ function openMovieModal(imdbId) {
           ${impressionGroupsHtml}
         </div>
 
-        <textarea id="modal-memo" rows="2" placeholder="感想やメモ...">${escapeHtml(w.memo || "")}</textarea>
-        <div><button id="save-watch-btn" type="button" class="btn btn-primary" data-imdb-id="${escapeHtml(imdbId)}">記録を保存</button></div>
+        <textarea id="modal-memo" rows="2" placeholder="感想やメモ..." ${disabledAttr}>${escapeHtml(w.memo || "")}</textarea>
+        <div><button id="save-watch-btn" type="button" class="btn btn-primary" data-imdb-id="${escapeHtml(imdbId)}" ${disabledAttr}>記録を保存</button></div>
       </div>
+
+      ${familyReactionsHtml}
 
       ${similarSectionHtml}
     </div>
@@ -4948,52 +5290,54 @@ function openMovieModal(imdbId) {
   const watchedAtInput = document.getElementById("modal-watched-at");
   let watchedAtExplicitlyCleared = false;
 
-  modal.querySelectorAll("[data-status]").forEach((btn) => {
-    btn.addEventListener("click", () => {
-      selectedStatus = btn.dataset.status;
-      modal.querySelectorAll("[data-status]").forEach((b) => b.classList.toggle("active", b === btn));
-      if (selectedStatus === "watched" && watchedAtInput && !watchedAtInput.value && !watchedAtExplicitlyCleared && !state.unknownWatchedDate) {
-        watchedAtInput.value = getTodayDateString();
-      }
-    });
-  });
-
-  const ratingSelect = document.getElementById("modal-rating");
-  if (ratingSelect) {
-    ratingSelect.addEventListener("change", () => {
-      if (ratingSelect.value && selectedStatus !== "watched") {
-        selectedStatus = "watched";
-        modal.querySelectorAll("[data-status]").forEach((b) => b.classList.toggle("active", b.dataset.status === "watched"));
-        if (watchedAtInput && !watchedAtInput.value && !watchedAtExplicitlyCleared && !state.unknownWatchedDate) {
+  if (canWrite) {
+    modal.querySelectorAll("[data-status]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        selectedStatus = btn.dataset.status;
+        modal.querySelectorAll("[data-status]").forEach((b) => b.classList.toggle("active", b === btn));
+        if (selectedStatus === "watched" && watchedAtInput && !watchedAtInput.value && !watchedAtExplicitlyCleared && !state.unknownWatchedDate) {
           watchedAtInput.value = getTodayDateString();
         }
+      });
+    });
+
+    const ratingSelect = document.getElementById("modal-rating");
+    if (ratingSelect) {
+      ratingSelect.addEventListener("change", () => {
+        if (ratingSelect.value && selectedStatus !== "watched") {
+          selectedStatus = "watched";
+          modal.querySelectorAll("[data-status]").forEach((b) => b.classList.toggle("active", b.dataset.status === "watched"));
+          if (watchedAtInput && !watchedAtInput.value && !watchedAtExplicitlyCleared && !state.unknownWatchedDate) {
+            watchedAtInput.value = getTodayDateString();
+          }
+        }
+      });
+    }
+
+    watchedAtInput?.addEventListener("input", () => {
+      if (watchedAtInput.value) {
+        watchedAtExplicitlyCleared = false;
       }
+    });
+
+    document.getElementById("modal-clear-watched-at-btn")?.addEventListener("click", () => {
+      watchedAtExplicitlyCleared = true;
+      if (watchedAtInput) watchedAtInput.value = "";
+    });
+
+    modal.querySelectorAll("[data-impression-tag]").forEach((chip) => {
+      chip.addEventListener("click", () => {
+        const tag = chip.dataset.impressionTag;
+        if (selectedImpressionSet.has(tag)) {
+          selectedImpressionSet.delete(tag);
+          chip.classList.remove("selected");
+        } else {
+          selectedImpressionSet.add(tag);
+          chip.classList.add("selected");
+        }
+      });
     });
   }
-
-  watchedAtInput?.addEventListener("input", () => {
-    if (watchedAtInput.value) {
-      watchedAtExplicitlyCleared = false;
-    }
-  });
-
-  document.getElementById("modal-clear-watched-at-btn")?.addEventListener("click", () => {
-    watchedAtExplicitlyCleared = true;
-    if (watchedAtInput) watchedAtInput.value = "";
-  });
-
-  modal.querySelectorAll("[data-impression-tag]").forEach((chip) => {
-    chip.addEventListener("click", () => {
-      const tag = chip.dataset.impressionTag;
-      if (selectedImpressionSet.has(tag)) {
-        selectedImpressionSet.delete(tag);
-        chip.classList.remove("selected");
-      } else {
-        selectedImpressionSet.add(tag);
-        chip.classList.add("selected");
-      }
-    });
-  });
 
   modal.querySelectorAll("[data-open-similar]").forEach((simBtn) => {
     simBtn.addEventListener("click", () => {
@@ -5005,7 +5349,7 @@ function openMovieModal(imdbId) {
   });
 
   const battleBtn = document.getElementById("modal-battle-btn");
-  if (battleBtn) {
+  if (battleBtn && canWrite) {
     battleBtn.addEventListener("click", async () => {
       if (!requireLoginForRankingAction()) return;
 
@@ -5025,7 +5369,11 @@ function openMovieModal(imdbId) {
         memo: document.getElementById("modal-memo").value.trim() || null,
         updated_at: new Date().toISOString(),
       };
-      await upsertWatchStatus(payload);
+      const { error } = await upsertWatchStatus(payload);
+      if (error) {
+        showToast(`クラウド保存エラー: ${error.message || "RLS権限/通信エラー"}`, { durationMs: 4500 });
+        return;
+      }
       modal.close();
       renderMovies();
       startBattleForMovie(imdbId);
@@ -5033,7 +5381,7 @@ function openMovieModal(imdbId) {
   }
 
   const saveBtn = document.getElementById("save-watch-btn");
-  if (saveBtn) {
+  if (saveBtn && canWrite) {
     saveBtn.addEventListener("click", async () => {
       const ratingVal = document.getElementById("modal-rating").value;
       const latestEntry = normalizeWatchEntry(state.watchMap[imdbId]);
@@ -5050,10 +5398,12 @@ function openMovieModal(imdbId) {
         updated_at: new Date().toISOString(),
       };
 
-      saveWatchedAtCacheEntry(imdbId, resolvedWatchedAt, { explicitClear: resolvedWatchedAt == null });
+      if (!state.user?.id) {
+        saveWatchedAtCacheEntry(imdbId, resolvedWatchedAt, { explicitClear: resolvedWatchedAt == null });
+      }
       const { error, mode } = await upsertWatchStatus(payload);
       if (error) {
-        showToast(`クラウド保存エラー（ブラウザに一時保存済み）: ${error.message || "RLS権限/通信エラー"}`, {
+        showToast(`クラウド保存エラー: ${error.message || "RLS権限/通信エラー"}`, {
           durationMs: 4500,
         });
       } else if (mode === "local") {
@@ -5180,12 +5530,19 @@ function buildTasteExportText() {
     return `${rankNum}位: 『${getDisplayTitle(movie)}』 (${movie.release_year} / ${movie.director || "不明"}) ${ratingStr}${tagsStr}`;
   };
 
+  const activeProfile = getActiveProfile();
+  const memberDisplay = activeProfile
+    ? `${activeProfile.avatar_emoji || "🎬"} ${activeProfile.display_name || "メンバー"}`
+    : "メンバー";
+
   const lines = [
+    `対象メンバー: ${memberDisplay}`,
+    "",
     "あなたは私の映画の好みを深く理解するパーソナル映画キュレーターです。",
     "以下の「マイランキング」「現在の視聴・評価履歴」「現在の taste_profile.json」を分析し、",
     "1) 私の好みの傾向（刺さる演出・ジャンル・監督・避けがちな要素）の言語化",
     "2) 次に観るべきおすすめ作品の提案",
-    "3) 更新版 web/taste_profile.json の提案（そのままコピペできるJSON形式）",
+    "3) 更新版 taste_profile JSON の提案（そのまま「🧬 好みプロファイル進化」に貼り付けられるJSON形式）",
     "を出力してください。",
     "",
     `## 🏆 マイランキング（歴代ベスト順位 / ${rankedItems.length}件）`,
@@ -5197,9 +5554,9 @@ function buildTasteExportText() {
     `## 観たいリスト（${watchlistItems.length}件）`,
     watchlistItems.length > 0 ? watchlistItems.map(formatLine).join("\n") : "- （まだ登録がありません）",
     "",
-    "## 現在の web/taste_profile.json",
+    "## 現在の taste_profile.json",
     "```json",
-    JSON.stringify(state.tasteProfile || DEFAULT_TASTE_PROFILE, null, 2),
+    JSON.stringify(state.tasteProfile || state.fallbackTasteProfile || DEFAULT_TASTE_PROFILE, null, 2),
     "```",
   ];
 
@@ -5513,9 +5870,67 @@ function bindEvents() {
 
   const tastePanel = document.getElementById("taste-guide-panel");
   if (tastePanel) {
-    tastePanel.addEventListener("click", (e) => {
+    tastePanel.addEventListener("click", async (e) => {
       if (e.target.closest("#open-dna-modal-taste-btn")) {
         openDnaCardModal();
+        return;
+      }
+
+      if (e.target.closest("#taste-json-load-current-btn")) {
+        const ta = document.getElementById("taste-profile-json-input");
+        const statusEl = document.getElementById("taste-json-status");
+        if (ta) {
+          ta.value = JSON.stringify(state.tasteProfile || state.fallbackTasteProfile || DEFAULT_TASTE_PROFILE, null, 2);
+        }
+        if (statusEl) statusEl.textContent = "現在のプロファイルを読み込みました。";
+        return;
+      }
+
+      if (e.target.closest("#taste-json-save-btn")) {
+        if (!state.supabase || !state.user?.id || isCurrentViewReadOnly()) {
+          showToast("自分のアカウントでログイン中のみ更新できます");
+          return;
+        }
+        const ta = document.getElementById("taste-profile-json-input");
+        const statusEl = document.getElementById("taste-json-status");
+        const rawText = ta ? ta.value : "";
+        const validation =
+          typeof V7.validateTasteProfileJson === "function"
+            ? V7.validateTasteProfileJson(rawText)
+            : { ok: false, profile: null, error: "バリデータが利用できません" };
+        if (!validation.ok) {
+          if (statusEl) statusEl.textContent = `❌ ${validation.error}`;
+          showToast(validation.error);
+          return;
+        }
+        const saveBtn = e.target.closest("#taste-json-save-btn");
+        if (saveBtn) saveBtn.disabled = true;
+        if (statusEl) statusEl.textContent = "保存中...";
+        const nowIso = new Date().toISOString();
+        const { error } = await state.supabase
+          .from("user_profiles")
+          .update({
+            taste_profile: validation.profile,
+            updated_at: nowIso,
+          })
+          .eq("user_id", state.user.id);
+        if (saveBtn) saveBtn.disabled = false;
+        if (error) {
+          if (statusEl) statusEl.textContent = `❌ 保存エラー: ${error.message || "権限エラー"}`;
+          showToast(`好みプロファイル保存エラー: ${error.message || "権限エラー"}`, { durationMs: 4800 });
+          return;
+        }
+        const ownIdx = state.profiles.findIndex((p) => p && p.user_id === state.user.id);
+        if (ownIdx >= 0) {
+          state.profiles[ownIdx] = {
+            ...state.profiles[ownIdx],
+            taste_profile: validation.profile,
+            updated_at: nowIso,
+          };
+        }
+        syncActiveProfileState();
+        renderMovies();
+        showToast("好みプロファイルを保存し、マッチ度を更新しました！");
         return;
       }
 
@@ -5562,6 +5977,75 @@ function bindEvents() {
       }
     });
   }
+
+  document.getElementById("member-switcher-bar")?.addEventListener("click", (e) => {
+    const chip = e.target.closest("[data-member-uid]");
+    if (chip && chip.dataset.memberUid) {
+      switchActiveMember(chip.dataset.memberUid);
+    }
+  });
+
+  document.getElementById("readonly-member-banner")?.addEventListener("click", (e) => {
+    if (e.target.closest("#switch-back-self-btn")) {
+      const targetUid = state.user?.id || getDefaultProfile()?.user_id;
+      if (targetUid) {
+        switchActiveMember(targetUid);
+      }
+    }
+  });
+
+  document.getElementById("profile-settings-btn")?.addEventListener("click", () => {
+    openProfileModal({ isFirstLogin: false });
+  });
+
+  document.getElementById("profile-emoji-presets")?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-emoji]");
+    const input = document.getElementById("profile-avatar-emoji");
+    if (btn && input) {
+      input.value = btn.dataset.emoji || "🎬";
+    }
+  });
+
+  document.getElementById("profile-form")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!state.supabase || !state.user?.id) return;
+    const displayName = (document.getElementById("profile-display-name")?.value || "").trim();
+    const avatarEmoji = (document.getElementById("profile-avatar-emoji")?.value || "").trim() || "🎬";
+    const msgEl = document.getElementById("profile-message");
+    if (!displayName) {
+      if (msgEl) msgEl.textContent = "ニックネームを入力してください。";
+      return;
+    }
+    if (msgEl) msgEl.textContent = "保存中...";
+    const nowIso = new Date().toISOString();
+    const { error } = await state.supabase
+      .from("user_profiles")
+      .update({
+        display_name: displayName,
+        avatar_emoji: avatarEmoji,
+        updated_at: nowIso,
+      })
+      .eq("user_id", state.user.id);
+    if (error) {
+      if (msgEl) msgEl.textContent = `エラー: ${error.message || "保存に失敗しました"}`;
+      showToast(`プロフィール保存エラー: ${error.message || "権限エラー"}`);
+      return;
+    }
+    const idx = state.profiles.findIndex((p) => p && p.user_id === state.user.id);
+    if (idx >= 0) {
+      state.profiles[idx] = {
+        ...state.profiles[idx],
+        display_name: displayName,
+        avatar_emoji: avatarEmoji,
+        updated_at: nowIso,
+      };
+    }
+    updateAuthUI();
+    renderMemberSwitcher();
+    renderMovies();
+    document.getElementById("profile-modal")?.close();
+    showToast(`プロフィールを「${avatarEmoji} ${displayName}」に更新しました`);
+  });
 
   document.getElementById("movies-grid").addEventListener("click", (e) => {
     // ワンタッチ評価バー内部のクリックはモーダルを開かない

@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=Noto+Sans+JP:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="./style.css?v=20261205a" />
+  <link rel="stylesheet" href="./style.css?v=20261208a" />
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
 </head>
 <body>
@@ -22,9 +22,10 @@
         </div>
       </div>
       <div class="header-actions">
-        <button id="toggle-taste-panel-btn" class="btn btn-secondary" type="button" aria-expanded="false" aria-controls="taste-guide-panel" title="好み分析・使い方"><span class="btn-label-full">🧠 好み分析・使い方</span><span class="btn-label-short">🧠 分析</span></button>
+        <button id="toggle-taste-panel-btn" class="btn btn-secondary" type="button" aria-expanded="false" aria-controls="taste-guide-panel" title="好み分析・進化・使い方"><span class="btn-label-full">🧠 好み分析・進化</span><span class="btn-label-short">🧠 分析</span></button>
         <button id="copy-taste-btn" class="btn btn-secondary" type="button" title="評価履歴と好みプロファイルをAI相談用にコピー"><span class="btn-label-full">🧠 好みデータをコピー</span><span class="btn-label-short">📋</span></button>
         <span id="auth-status-badge" class="badge badge-muted">閲覧モード</span>
+        <button id="profile-settings-btn" class="btn btn-secondary profile-chip-btn hidden" type="button" title="ニックネーム・絵文字を設定"></button>
         <button id="auth-btn" class="btn btn-secondary" type="button">🔒 ログイン</button>
       </div>
     </div>
@@ -35,11 +36,15 @@
   </div>
 
   <main class="container">
-    <!-- 🧠 あなたの好み分析 & 📖 使い方ガイド ダッシュボード（デフォルト非表示・ボタンで開閉） -->
+    <!-- 👨‍👩‍👧 家族メンバー切替チップ & 閲覧中バナー -->
+    <div id="member-switcher-bar" class="member-switcher-bar hidden" role="group" aria-label="表示メンバー切り替え"></div>
+    <div id="readonly-member-banner" class="readonly-member-banner hidden" role="status"></div>
+
+    <!-- 🧠 あなたの好み分析・進化 & 📖 使い方ガイド ダッシュボード（デフォルト非表示・ボタンで開閉） -->
     <section id="taste-guide-panel" class="taste-guide-panel hidden" aria-label="あなたの好み分析と使い方ガイド">
       <div class="tg-header">
         <div class="tg-tabs" role="tablist" aria-label="パネル切り替え">
-          <button type="button" class="tg-tab active" data-tg-tab="taste" role="tab" aria-selected="true">🧠 あなたの好み分析</button>
+          <button type="button" class="tg-tab active" data-tg-tab="taste" role="tab" aria-selected="true">🧠 好み分析・進化</button>
           <button type="button" class="tg-tab" data-tg-tab="guide" role="tab" aria-selected="false">📖 使い方ガイド</button>
         </div>
         <div class="tg-header-right">
@@ -177,6 +182,8 @@
                   <option value="unwatched">未視聴のみ</option>
                   <option value="watchlist">観たいリスト</option>
                   <option value="watched">視聴済み</option>
+                  <option value="family_all_unwatched">👥 家族みんな未視聴</option>
+                  <option value="family_any_watchlist">💞 誰かが「観たい」</option>
                 </select>
               </div>
 
@@ -488,6 +495,42 @@
     </div>
   </dialog>
 
+  <!-- 👤 プロフィール設定モーダル（ニックネーム・絵文字） -->
+  <dialog id="profile-modal" class="modal modal-sm">
+    <form id="profile-form" class="auth-form profile-form">
+      <div class="modal-header">
+        <h2>👤 メンバー設定</h2>
+        <button type="button" class="icon-close" data-close-modal="profile-modal" aria-label="閉じる">&times;</button>
+      </div>
+      <p class="auth-note">家族メンバー切替チップや感想共有に表示される名前とアイコンを設定します（メールアドレスは表示されません）。</p>
+      <label for="profile-display-name">ニックネーム</label>
+      <input id="profile-display-name" type="text" maxlength="20" required placeholder="例: パパ / ママ" />
+      <label for="profile-avatar-emoji">アイコン絵文字</label>
+      <div class="profile-emoji-row">
+        <input id="profile-avatar-emoji" type="text" maxlength="8" required value="🎬" class="profile-emoji-input" />
+        <div id="profile-emoji-presets" class="profile-emoji-presets" role="group" aria-label="絵文字プリセット">
+          <button type="button" class="emoji-preset-btn" data-emoji="🎬">🎬</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🍿">🍿</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🎥">🎥</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🎞️">🎞️</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="⭐">⭐</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🦊">🦊</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🐱">🐱</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🐶">🐶</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🐼">🐼</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🌸">🌸</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="🚀">🚀</button>
+          <button type="button" class="emoji-preset-btn" data-emoji="💎">💎</button>
+        </div>
+      </div>
+      <div class="auth-actions">
+        <button id="profile-save-btn" type="submit" class="btn btn-primary">保存する</button>
+        <button type="button" class="btn btn-secondary" data-close-modal="profile-modal">閉じる</button>
+      </div>
+      <p id="profile-message" class="auth-message"></p>
+    </form>
+  </dialog>
+
   <!-- ログインモーダル（Supabase Magic Link） -->
   <dialog id="auth-modal" class="modal modal-sm">
     <form id="auth-form" class="auth-form">
@@ -495,7 +538,7 @@
         <h2>記録用ログイン</h2>
         <button type="button" class="icon-close" data-close-modal="auth-modal" aria-label="閉じる">&times;</button>
       </div>
-      <p class="auth-note">未ログインでもブラウザに即時保存されます。ログインするとSupabaseクラウドと自動同期します（オーナーのみ書き込み可）。</p>
+      <p class="auth-note">未ログインでも閲覧・一時保存が可能です。家族メンバーそれぞれのメールアドレスでログインすると、個人の視聴記録・好みをクラウドに保存できます。</p>
       <label for="auth-email">メールアドレス</label>
       <input id="auth-email" type="email" required placeholder="you@example.com" />
       <div class="auth-actions">
@@ -505,9 +548,9 @@
     </form>
   </dialog>
 
-  <script src="./config.example.js?v=20261205a"></script>
-  <script src="./config.js?v=20261205a" onerror="/* config.js未配置時はデモモードで動作 */"></script>
-  <script src="./v7_logic.js?v=20261205a"></script>
-  <script src="./app.js?v=20261205a"></script>
+  <script src="./config.example.js?v=20261208a"></script>
+  <script src="./config.js?v=20261208a" onerror="/* config.js未配置時はデモモードで動作 */"></script>
+  <script src="./v7_logic.js?v=20261208a"></script>
+  <script src="./app.js?v=20261208a"></script>
 </body>
 </html>

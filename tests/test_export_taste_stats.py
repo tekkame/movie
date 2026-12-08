@@ -246,6 +246,86 @@ class TestExportTasteStats(unittest.TestCase):
         idx_2 = md.index("- 2位: 『セブン』 (1995 / David Fincher) ★5 [映像・演出] | メモ: 雨が不穏")
         self.assertLess(idx_1, idx_2)
 
+    def test_resolve_target_profile_by_default_user_id_and_name(self) -> None:
+        profiles = [
+            {
+                "user_id": "11111111-1111-1111-1111-111111111111",
+                "display_name": "ママ",
+                "is_default": False,
+                "taste_profile": {"critics_weight": 0.3},
+            },
+            {
+                "user_id": "22222222-2222-2222-2222-222222222222",
+                "display_name": "パパ",
+                "is_default": True,
+                "taste_profile": {"critics_weight": 0.4},
+            },
+        ]
+        # Default selects is_default=True
+        default_p = export_taste_stats.resolve_target_profile(profiles)
+        self.assertEqual(default_p["user_id"], "22222222-2222-2222-2222-222222222222")
+
+        # --user-id selects exact member (case-insensitive)
+        by_uid = export_taste_stats.resolve_target_profile(
+            profiles, user_id="11111111-1111-1111-1111-111111111111"
+        )
+        self.assertEqual(by_uid["display_name"], "ママ")
+
+        # --name selects by display_name
+        by_name = export_taste_stats.resolve_target_profile(profiles, name="ママ")
+        self.assertEqual(by_name["user_id"], "11111111-1111-1111-1111-111111111111")
+
+        # Missing target raises ValueError
+        with self.assertRaises(ValueError):
+            export_taste_stats.resolve_target_profile(profiles, user_id="00000000-0000-0000-0000-000000000000")
+        with self.assertRaises(ValueError):
+            export_taste_stats.resolve_target_profile(profiles, name="存在しないメンバー")
+
+    def test_filter_watch_rows_by_user_prevents_cross_user_mixing(self) -> None:
+        rows = [
+            {"user_id": "u-owner", "imdb_id": "tt001", "status": "watched", "my_rating": 5},
+            {"user_id": "u-mama", "imdb_id": "tt002", "status": "watched", "my_rating": 4},
+            {"user_id": "u-mama", "imdb_id": "tt003", "status": "watchlist", "my_rating": None},
+        ]
+        mama_rows = export_taste_stats.filter_watch_rows_by_user(rows, "u-mama")
+        self.assertEqual(len(mama_rows), 2)
+        self.assertTrue(all(r["user_id"] == "u-mama" for r in mama_rows))
+
+    def test_resolve_taste_profile_and_filtered_fetch(self) -> None:
+        fallback = {"critics_weight": 0.4, "genre_weights": {"Thriller": 4.5}}
+        self.assertEqual(
+            export_taste_stats.resolve_taste_profile({"taste_profile": {"critics_weight": 0.2}}, fallback),
+            {"critics_weight": 0.2},
+        )
+        self.assertEqual(
+            export_taste_stats.resolve_taste_profile({"taste_profile": {}}, fallback),
+            fallback,
+        )
+        self.assertEqual(export_taste_stats.resolve_taste_profile(None, fallback), fallback)
+
+        resp = MagicMock()
+        resp.raise_for_status = MagicMock()
+        resp.json.return_value = [{"user_id": "u2", "imdb_id": "tt1"}]
+        with patch.object(export_taste_stats.requests, "get", return_value=resp) as mock_get:
+            rows = export_taste_stats.fetch_table_all(
+                "https://demo.supabase.co",
+                "sb_secret_xyz",
+                "user_watch_status",
+                filters={"user_id": "eq.u2"},
+            )
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(mock_get.call_args.kwargs["params"]["user_id"], "eq.u2")
+
+        stats = export_taste_stats.aggregate_taste_stats([], [])
+        md = export_taste_stats.render_markdown_report(
+            stats,
+            display_name="ママ",
+            taste_profile={"critics_weight": 0.4, "genre_weights": {}},
+        )
+        self.assertIn("- 対象メンバー: ママ", md)
+        self.assertIn("## 現在の taste_profile.json", md)
+        self.assertNotIn("@", md)
+
 
 if __name__ == "__main__":
     unittest.main()

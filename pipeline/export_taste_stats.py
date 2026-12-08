@@ -1,22 +1,25 @@
 """
 Core Cinema Archive - 蓄積視聴・評価データ集計スクリプト (Antigravity / AI分析用)
 
-Supabase の `user_watch_status` と `movies` テーブルを取得・結合し、
-以下の集計結果を Markdown 形式で出力します。
+Supabase の `user_profiles` / `user_watch_status` と `movies` テーブルを取得・結合し、
+指定ユーザー（デフォルト: is_default=true のオーナー）の集計結果を Markdown 形式で出力します。
   - 評価済み・視聴済み・観たい映画のサマリー＆一覧
   - ★別集計（★5〜★1の件数・割合）
   - ジャンル別平均★・視聴本数
   - 印象チップ（impression_tags）別の出現回数・平均★
   - 監督別平均★・視聴本数
+  - 現在の taste_profile JSON
 
 使い方:
   python pipeline/export_taste_stats.py
-  python pipeline/export_taste_stats.py --output taste_stats.md
+  python pipeline/export_taste_stats.py --name ママ
+  python pipeline/export_taste_stats.py --user-id <UUID> --output taste_stats.md
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import sys
 from collections import defaultdict
@@ -54,12 +57,16 @@ def fetch_table_all(
     table: str,
     select: str = "*",
     page_size: int = 1000,
+    filters: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     """PostgREST からページネーション付きで全件取得する"""
     rest_base = normalize_supabase_url(base_url) + "/rest/v1"
     base_headers = build_supabase_headers(api_key)
     rows: list[dict[str, Any]] = []
     offset = 0
+    params: dict[str, str] = {"select": select}
+    if filters:
+        params.update(filters)
 
     while True:
         headers = {
@@ -69,7 +76,7 @@ def fetch_table_all(
         }
         resp = requests.get(
             f"{rest_base}/{table}",
-            params={"select": select},
+            params=params,
             headers=headers,
             timeout=30,
         )
@@ -81,6 +88,75 @@ def fetch_table_all(
         offset += page_size
 
     return rows
+
+
+def resolve_target_profile(
+    profiles: list[dict[str, Any]],
+    user_id: str | None = None,
+    name: str | None = None,
+) -> dict[str, Any] | None:
+    """--user-id / --name / is_default=true の優先順で対象ユーザープロフィールを解決する"""
+    target_uid = (user_id or "").strip()
+    target_name = (name or "").strip()
+
+    if target_uid:
+        target_uid_lower = target_uid.lower()
+        for p in profiles:
+            if str(p.get("user_id") or "").strip().lower() == target_uid_lower:
+                return p
+        raise ValueError(f"指定された user_id に一致するプロフィールが見つかりません: {target_uid}")
+
+    if target_name:
+        for p in profiles:
+            if str(p.get("display_name") or "").strip() == target_name:
+                return p
+        target_name_lower = target_name.lower()
+        for p in profiles:
+            if str(p.get("display_name") or "").strip().lower() == target_name_lower:
+                return p
+        raise ValueError(f"指定された表示名に一致するプロフィールが見つかりません: {target_name}")
+
+    for p in profiles:
+        if p.get("is_default") is True:
+            return p
+    return profiles[0] if profiles else None
+
+
+def filter_watch_rows_by_user(
+    watch_rows: list[dict[str, Any]],
+    target_user_id: str | None,
+) -> list[dict[str, Any]]:
+    """複数メンバーの記録が混在しないよう user_id で厳密にフィルタリングする"""
+    uid = (target_user_id or "").strip().lower()
+    if not uid:
+        return list(watch_rows)
+    return [r for r in watch_rows if str(r.get("user_id") or "").strip().lower() == uid]
+
+
+def resolve_taste_profile(
+    profile: dict[str, Any] | None,
+    fallback_profile: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """プロフィールの taste_profile が空でなければ採用し、未設定時のみフォールバックを使用する"""
+    if profile:
+        tp = profile.get("taste_profile")
+        if isinstance(tp, dict) and len(tp) > 0:
+            return tp
+    if isinstance(fallback_profile, dict):
+        return fallback_profile
+    return {}
+
+
+def load_fallback_taste_profile(path: Path | None = None) -> dict[str, Any]:
+    """web/taste_profile.json をフォールバックとして読み込む"""
+    target_path = path or (Path(__file__).resolve().parent.parent / "web" / "taste_profile.json")
+    if not target_path.exists():
+        return {}
+    try:
+        data = json.loads(target_path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, json.JSONDecodeError):
+        return {}
 
 
 def aggregate_taste_stats(
@@ -221,7 +297,11 @@ def aggregate_taste_stats(
     }
 
 
-def render_markdown_report(stats: dict[str, Any]) -> str:
+def render_markdown_report(
+    stats: dict[str, Any],
+    display_name: str | None = None,
+    taste_profile: dict[str, Any] | None = None,
+) -> str:
     """集計結果辞書を Markdown レポート文字列へ整形する"""
     s = stats["summary"]
     avg_str = f"★{s['avg_rating']:.2f}" if s["avg_rating"] is not None else "-"
@@ -230,6 +310,10 @@ def render_markdown_report(stats: dict[str, Any]) -> str:
         "# Core Cinema Archive - 視聴・評価傾向レポート",
         "",
         "## サマリー",
+    ]
+    if display_name:
+        lines.append(f"- 対象メンバー: {display_name}")
+    lines.extend([
         f"- DB収録作品数: {s['total_movies_in_db']}本",
         f"- 視聴済み（または評価済み）: {s['watched_count']}本",
         f"- ★評価済み: {s['rated_count']}本（平均: {avg_str}）",
@@ -237,7 +321,7 @@ def render_markdown_report(stats: dict[str, Any]) -> str:
         f"- マイランキング登録済み: {s.get('ranked_count', len(stats.get('ranked_items', [])))}本",
         "",
         "## 🏆 マイランキング（1位〜）",
-    ]
+    ])
 
     ranked_items = stats.get("ranked_items") or []
     if ranked_items:
@@ -312,6 +396,15 @@ def render_markdown_report(stats: dict[str, Any]) -> str:
     else:
         lines.append("- 観たいリストはまだありません")
 
+    if isinstance(taste_profile, dict) and len(taste_profile) > 0:
+        lines.extend([
+            "",
+            "## 現在の taste_profile.json",
+            "```json",
+            json.dumps(taste_profile, ensure_ascii=False, indent=2),
+            "```",
+        ])
+
     return "\n".join(lines) + "\n"
 
 
@@ -319,6 +412,8 @@ def main() -> None:
     load_dotenv()
     parser = argparse.ArgumentParser(description="Core Cinema Archive 視聴・評価傾向集計スクリプト")
     parser.add_argument("--output", "-o", type=str, default=None, help="Markdownファイルの出力先パス")
+    parser.add_argument("--user-id", type=str, default=None, help="対象ユーザーの UUID（省略時は is_default=true のオーナー）")
+    parser.add_argument("--name", type=str, default=None, help="対象メンバーの display_name（例: パパ / ママ）")
     args = parser.parse_args()
 
     sb_url = normalize_supabase_url(os.getenv("SUPABASE_URL", ""))
@@ -326,16 +421,35 @@ def main() -> None:
     if not sb_url or not sb_key:
         raise SystemExit("エラー: SUPABASE_URL と SUPABASE_SERVICE_ROLE_KEY を環境変数に設定してください。")
 
+    profiles = fetch_table_all(
+        sb_url,
+        sb_key,
+        "user_profiles",
+        select="user_id,display_name,avatar_emoji,taste_profile,is_default,updated_at",
+    )
+    target_profile = resolve_target_profile(profiles, user_id=args.user_id, name=args.name)
+    target_uid = str(target_profile.get("user_id") or "").strip() if target_profile else (args.user_id or "").strip()
+    display_name = str(target_profile.get("display_name") or "").strip() if target_profile else None
+
     movies = fetch_table_all(
         sb_url,
         sb_key,
         "movies",
         select="imdb_id,title_ja,title_en,release_year,runtime_minutes,genres,director,composite_score",
     )
-    watch_rows = fetch_table_all(sb_url, sb_key, "user_watch_status", select="*")
+    watch_filters = {"user_id": f"eq.{target_uid}"} if target_uid else None
+    raw_watch_rows = fetch_table_all(
+        sb_url,
+        sb_key,
+        "user_watch_status",
+        select="*",
+        filters=watch_filters,
+    )
+    watch_rows = filter_watch_rows_by_user(raw_watch_rows, target_uid or None)
+    taste_profile = resolve_taste_profile(target_profile, load_fallback_taste_profile())
 
     stats = aggregate_taste_stats(movies, watch_rows)
-    report = render_markdown_report(stats)
+    report = render_markdown_report(stats, display_name=display_name or None, taste_profile=taste_profile)
 
     if args.output:
         out_path = Path(args.output)

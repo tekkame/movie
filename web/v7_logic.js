@@ -6,6 +6,7 @@
   }
   if (root) {
     root.CoreCinemaLogic = api;
+    root.CoreCinemaV7 = api;
   }
 })(typeof globalThis !== "undefined" ? globalThis : this, function () {
   const VIBE_AXES = [
@@ -1736,6 +1737,215 @@
     });
   }
 
+  const NEUTRAL_TASTE_PROFILE = {
+    critics_weight: 0.4,
+    audience_weight: 0.5,
+    awards_weight: 0.1,
+    genre_weights: {},
+    favorite_directors: [],
+    avoid_directors: [],
+    avoid_director_penalty: -8.0,
+    preferred_decades: [],
+    jp_anime_bonus: 0,
+  };
+
+  function isPlainNonEmptyObject(val) {
+    return Boolean(val && typeof val === "object" && !Array.isArray(val) && Object.keys(val).length > 0);
+  }
+
+  function selectDefaultProfile(profiles) {
+    if (!Array.isArray(profiles) || profiles.length === 0) return null;
+    const def = profiles.find((p) => p && p.is_default === true);
+    return def || profiles[0] || null;
+  }
+
+  function resolveActiveTasteProfile(activeProfile, fallbackProfile = NEUTRAL_TASTE_PROFILE) {
+    if (activeProfile && isPlainNonEmptyObject(activeProfile.taste_profile)) {
+      return activeProfile.taste_profile;
+    }
+    if (isPlainNonEmptyObject(fallbackProfile)) {
+      return fallbackProfile;
+    }
+    return { ...NEUTRAL_TASTE_PROFILE };
+  }
+
+  function groupWatchStatusByUser(rows) {
+    const grouped = {};
+    if (!Array.isArray(rows)) return grouped;
+    for (const row of rows) {
+      if (!row) continue;
+      const uid = String(row.user_id || "").trim();
+      const imdbId = String(row.imdb_id || "").trim();
+      if (!uid || !imdbId) continue;
+      if (!grouped[uid]) grouped[uid] = {};
+      grouped[uid][imdbId] = row;
+    }
+    return grouped;
+  }
+
+  function isReadOnlyViewingOther(loggedInUserId, activeProfileUserId) {
+    const loggedUid = String(loggedInUserId || "").trim();
+    const activeUid = String(activeProfileUserId || "").trim();
+    if (!loggedUid || !activeUid) return false;
+    return loggedUid !== activeUid;
+  }
+
+  function buildWatchStatusUpsertPayload(userId, imdbId, fields = {}) {
+    const cleanUid = String(userId || "").trim();
+    const cleanImdbId = String(imdbId || "").trim();
+    if (!cleanUid) {
+      throw new Error("buildWatchStatusUpsertPayload: userId is required");
+    }
+    if (!cleanImdbId) {
+      throw new Error("buildWatchStatusUpsertPayload: imdbId is required");
+    }
+    const src = fields && typeof fields === "object" ? fields : {};
+    return {
+      ...src,
+      user_id: cleanUid,
+      imdb_id: cleanImdbId,
+    };
+  }
+
+  function isEntryWatched(entry) {
+    if (!entry) return false;
+    const rating = entry.my_rating != null ? Number(entry.my_rating) : null;
+    return entry.status === "watched" || (rating != null && Number.isFinite(rating) && rating > 0);
+  }
+
+  function isEntryWatchlist(entry) {
+    if (!entry || isEntryWatched(entry)) return false;
+    return entry.status === "watchlist";
+  }
+
+  function matchesFamilyWatchFilter(imdbId, filterValue, watchMapByUser = {}, memberUserIds = []) {
+    const cleanId = String(imdbId || "").trim();
+    if (!cleanId) return false;
+    const members = Array.isArray(memberUserIds) ? memberUserIds.filter(Boolean) : [];
+    if (filterValue === "family_all_unwatched") {
+      return members.every((uid) => !isEntryWatched(watchMapByUser?.[uid]?.[cleanId]));
+    }
+    if (filterValue === "family_any_watchlist") {
+      return members.some((uid) => isEntryWatchlist(watchMapByUser?.[uid]?.[cleanId]));
+    }
+    return true;
+  }
+
+  function getOtherFamilyReactions(imdbId, excludeUserId, profiles = [], watchMapByUser = {}) {
+    const cleanId = String(imdbId || "").trim();
+    const excl = String(excludeUserId || "").trim();
+    if (!cleanId || !Array.isArray(profiles)) return [];
+    const reactions = [];
+    for (const p of profiles) {
+      if (!p || !p.user_id) continue;
+      const uid = String(p.user_id).trim();
+      if (!uid || (excl && uid === excl)) continue;
+      const row = watchMapByUser?.[uid]?.[cleanId];
+      if (!row) continue;
+      const watched = isEntryWatched(row);
+      const watchlisted = isEntryWatchlist(row);
+      if (!watched && !watchlisted) continue;
+      const rawRating = row.my_rating != null ? Number(row.my_rating) : null;
+      reactions.push({
+        user_id: uid,
+        display_name: String(p.display_name || "メンバー"),
+        avatar_emoji: String(p.avatar_emoji || "🎬"),
+        status: watched ? "watched" : "watchlist",
+        rating: rawRating != null && Number.isFinite(rawRating) && rawRating > 0 ? rawRating : null,
+        memo: row.memo ? String(row.memo).trim() : "",
+        impression_tags: Array.isArray(row.impression_tags)
+          ? row.impression_tags.map((t) => String(t || "").trim()).filter(Boolean)
+          : [],
+      });
+    }
+    return reactions;
+  }
+
+  function validateTasteProfileJson(rawText) {
+    let parsed = rawText;
+    if (typeof rawText === "string") {
+      let cleaned = rawText.trim();
+      if (!cleaned) {
+        return { ok: false, profile: null, error: "JSON文字列が空です" };
+      }
+      const fenceMatch = cleaned.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
+      if (fenceMatch) {
+        cleaned = fenceMatch[1].trim();
+      }
+      try {
+        parsed = JSON.parse(cleaned);
+      } catch (err) {
+        return { ok: false, profile: null, error: `JSON構文エラー: ${err.message}` };
+      }
+    }
+
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { ok: false, profile: null, error: "JSONのルートはオブジェクトである必要があります" };
+    }
+
+    const recognizedKeys = [
+      "critics_weight",
+      "audience_weight",
+      "awards_weight",
+      "genre_weights",
+      "favorite_directors",
+      "avoid_directors",
+      "preferred_decades",
+    ];
+    if (!recognizedKeys.some((k) => Object.prototype.hasOwnProperty.call(parsed, k))) {
+      return {
+        ok: false,
+        profile: null,
+        error: "taste_profile の必須フィールド（critics_weight / genre_weights 等）が含まれていません",
+      };
+    }
+
+    for (const numKey of ["critics_weight", "audience_weight", "awards_weight"]) {
+      if (parsed[numKey] !== undefined) {
+        if (typeof parsed[numKey] !== "number" || !Number.isFinite(parsed[numKey]) || parsed[numKey] < 0) {
+          return { ok: false, profile: null, error: `${numKey} は0以上の数値である必要があります` };
+        }
+      }
+    }
+
+    for (const optNumKey of ["avoid_director_penalty", "jp_anime_bonus"]) {
+      if (parsed[optNumKey] !== undefined && parsed[optNumKey] !== null) {
+        if (typeof parsed[optNumKey] !== "number" || !Number.isFinite(parsed[optNumKey])) {
+          return { ok: false, profile: null, error: `${optNumKey} は数値である必要があります` };
+        }
+      }
+    }
+
+    if (parsed.max_preferred_runtime !== undefined && parsed.max_preferred_runtime !== null) {
+      if (
+        typeof parsed.max_preferred_runtime !== "number" ||
+        !Number.isFinite(parsed.max_preferred_runtime) ||
+        parsed.max_preferred_runtime <= 0
+      ) {
+        return { ok: false, profile: null, error: "max_preferred_runtime は正の数値または null である必要があります" };
+      }
+    }
+
+    if (parsed.genre_weights !== undefined) {
+      if (!parsed.genre_weights || typeof parsed.genre_weights !== "object" || Array.isArray(parsed.genre_weights)) {
+        return { ok: false, profile: null, error: "genre_weights はオブジェクトである必要があります" };
+      }
+      for (const [g, w] of Object.entries(parsed.genre_weights)) {
+        if (typeof w !== "number" || !Number.isFinite(w)) {
+          return { ok: false, profile: null, error: `genre_weights["${g}"] は数値である必要があります` };
+        }
+      }
+    }
+
+    for (const arrKey of ["favorite_directors", "avoid_directors", "preferred_decades"]) {
+      if (parsed[arrKey] !== undefined && !Array.isArray(parsed[arrKey])) {
+        return { ok: false, profile: null, error: `${arrKey} は配列である必要があります` };
+      }
+    }
+
+    return { ok: true, profile: parsed, error: null };
+  }
+
   return {
     VIBE_AXES,
     DEFAULT_VIBE_FILTER,
@@ -1770,5 +1980,14 @@
     classifyMovieDnaType,
     computeMovieDnaProfile,
     filterRankingByDecade,
+    NEUTRAL_TASTE_PROFILE,
+    selectDefaultProfile,
+    resolveActiveTasteProfile,
+    groupWatchStatusByUser,
+    isReadOnlyViewingOther,
+    buildWatchStatusUpsertPayload,
+    matchesFamilyWatchFilter,
+    getOtherFamilyReactions,
+    validateTasteProfileJson,
   };
 });

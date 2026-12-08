@@ -326,6 +326,7 @@ body {
 select,
 input[type="search"],
 input[type="email"],
+input[type="text"],
 textarea {
   width: 100%;
   max-width: 100%;
@@ -344,6 +345,7 @@ textarea {
 select:focus,
 input[type="search"]:focus,
 input[type="email"]:focus,
+input[type="text"]:focus,
 textarea:focus {
   border-color: var(--border-focus);
   background: var(--bg-control-hover);

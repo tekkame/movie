@@ -868,3 +868,199 @@ test("scoreContentSimilarity rewards genre Jaccard, vibe proximity, mood overlap
   assert.deepEqual(simClose.sharedGenres, ["Adventure", "Sci-Fi"]);
 });
 
+
+test("v9 CoreCinemaV7 global alias is exposed alongside CoreCinemaLogic", () => {
+  const vm = require("node:vm");
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const code = fs.readFileSync(path.join(__dirname, "../web/v7_logic.js"), "utf8");
+  const sandbox = { globalThis: {} };
+  vm.runInNewContext(code, sandbox);
+  assert.ok(sandbox.globalThis.CoreCinemaV7);
+  assert.equal(sandbox.globalThis.CoreCinemaV7, sandbox.globalThis.CoreCinemaLogic);
+  assert.ok(sandbox.globalThis.CoreCinemaV7.NEUTRAL_TASTE_PROFILE);
+});
+
+test("v9 selectDefaultProfile picks is_default=true else first profile", () => {
+  const p1 = { user_id: "u1", display_name: "ママ", is_default: false };
+  const p2 = { user_id: "u2", display_name: "パパ", is_default: true };
+  assert.equal(logic.selectDefaultProfile([p1, p2]).user_id, "u2");
+  assert.equal(logic.selectDefaultProfile([p1, { user_id: "u3", is_default: false }]).user_id, "u1");
+  assert.equal(logic.selectDefaultProfile([]), null);
+  assert.equal(logic.selectDefaultProfile(null), null);
+});
+
+test("v9 resolveActiveTasteProfile uses neutral member taste_profile and falls back only when absent/empty", () => {
+  const fallback = { critics_weight: 0.4, genre_weights: { Thriller: 4.5 }, favorite_directors: ["Nolan"] };
+  // Neutral profile is a non-empty plain object, so it MUST NOT be overwritten by owner fallback
+  const neutralMember = { user_id: "u2", taste_profile: logic.NEUTRAL_TASTE_PROFILE };
+  const resolvedNeutral = logic.resolveActiveTasteProfile(neutralMember, fallback);
+  assert.deepEqual(resolvedNeutral, logic.NEUTRAL_TASTE_PROFILE);
+  assert.deepEqual(resolvedNeutral.favorite_directors, []);
+
+  // Empty/null taste_profile falls back to fallbackProfile
+  assert.deepEqual(logic.resolveActiveTasteProfile({ user_id: "u3", taste_profile: {} }, fallback), fallback);
+  assert.deepEqual(logic.resolveActiveTasteProfile({ user_id: "u3", taste_profile: null }, fallback), fallback);
+  assert.deepEqual(logic.resolveActiveTasteProfile(null, fallback), fallback);
+});
+
+test("v9 multi-user profile switch yields distinct per-user computeMatchScore", () => {
+  const movie = {
+    imdb_id: "tt_nolan_sf",
+    release_year: 2014,
+    genres: ["Sci-Fi", "Drama"],
+    director: "Christopher Nolan",
+    imdb_rating: 8.7,
+    metascore: 74,
+    rt_score: 73,
+    awards_bonus: 5,
+  };
+  const ownerProfile = {
+    user_id: "owner",
+    taste_profile: {
+      critics_weight: 0.4,
+      audience_weight: 0.5,
+      awards_weight: 0.1,
+      genre_weights: { "Sci-Fi": 4.5 },
+      favorite_directors: ["Christopher Nolan"],
+      avoid_directors: [],
+      preferred_decades: [2010],
+      jp_anime_bonus: 2.0,
+    },
+  };
+  const familyProfile = {
+    user_id: "family",
+    taste_profile: logic.NEUTRAL_TASTE_PROFILE,
+  };
+  const ownerScore = logic.computeMatchScore(movie, logic.resolveActiveTasteProfile(ownerProfile, {}));
+  const familyScore = logic.computeMatchScore(movie, logic.resolveActiveTasteProfile(familyProfile, {}));
+  assert.ok(ownerScore > familyScore, `expected owner ${ownerScore} > neutral family ${familyScore}`);
+});
+
+test("v9 groupWatchStatusByUser isolates records per user_id and skips invalid rows", () => {
+  const rows = [
+    { user_id: "u1", imdb_id: "tt1", status: "watched", my_rating: 5 },
+    { user_id: "u2", imdb_id: "tt1", status: "watchlist", my_rating: null },
+    { user_id: "u2", imdb_id: "tt2", status: "watched", my_rating: 3 },
+    { imdb_id: "tt_no_user", status: "watched" },
+    null,
+  ];
+  const grouped = logic.groupWatchStatusByUser(rows);
+  assert.deepEqual(Object.keys(grouped).sort(), ["u1", "u2"]);
+  assert.equal(grouped.u1.tt1.my_rating, 5);
+  assert.equal(grouped.u1.tt2, undefined);
+  assert.equal(grouped.u2.tt1.status, "watchlist");
+  assert.equal(grouped.u2.tt2.my_rating, 3);
+});
+
+test("v9 isReadOnlyViewingOther guards writes when logged in and viewing another member", () => {
+  assert.equal(logic.isReadOnlyViewingOther("u1", "u2"), true);
+  assert.equal(logic.isReadOnlyViewingOther("u1", "u1"), false);
+  assert.equal(logic.isReadOnlyViewingOther(null, "u2"), false);
+  assert.equal(logic.isReadOnlyViewingOther("", "u2"), false);
+});
+
+test("v9 buildWatchStatusUpsertPayload always includes composite PK user_id and imdb_id", () => {
+  const payload = logic.buildWatchStatusUpsertPayload("u-123", "tt0114369", {
+    status: "watched",
+    my_rating: 5,
+    user_id: "spoofed",
+    imdb_id: "spoofed",
+  });
+  assert.equal(payload.user_id, "u-123");
+  assert.equal(payload.imdb_id, "tt0114369");
+  assert.equal(payload.status, "watched");
+  assert.equal(payload.my_rating, 5);
+
+  assert.throws(() => logic.buildWatchStatusUpsertPayload("", "tt1", {}), /userId/);
+  assert.throws(() => logic.buildWatchStatusUpsertPayload("u1", "", {}), /imdbId/);
+});
+
+test("v9 matchesFamilyWatchFilter supports family_all_unwatched and family_any_watchlist", () => {
+  const watchMapByUser = {
+    u1: {
+      tt_both_unwatched: { status: "unwatched" },
+      tt_u1_watched: { status: "watched", my_rating: 4 },
+      tt_u2_rated_only: { status: "unwatched", my_rating: 3 },
+      tt_u1_wl: { status: "watchlist" },
+      tt_u1_watched_u2_wl: { status: "watched", my_rating: 5 },
+    },
+    u2: {
+      tt_u1_wl: { status: "unwatched" },
+      tt_u2_rated_only: { status: "unwatched", my_rating: 4 },
+      tt_u1_watched_u2_wl: { status: "watchlist" },
+    },
+  };
+  const members = ["u1", "u2"];
+
+  // family_all_unwatched: true iff NO member watched or rated > 0 (watchlist counts as unwatched)
+  assert.equal(logic.matchesFamilyWatchFilter("tt_both_unwatched", "family_all_unwatched", watchMapByUser, members), true);
+  assert.equal(logic.matchesFamilyWatchFilter("tt_u1_wl", "family_all_unwatched", watchMapByUser, members), true);
+  assert.equal(logic.matchesFamilyWatchFilter("tt_never_touched", "family_all_unwatched", watchMapByUser, members), true);
+  assert.equal(logic.matchesFamilyWatchFilter("tt_u1_watched", "family_all_unwatched", watchMapByUser, members), false);
+  assert.equal(logic.matchesFamilyWatchFilter("tt_u2_rated_only", "family_all_unwatched", watchMapByUser, members), false);
+  assert.equal(logic.matchesFamilyWatchFilter("tt_u1_watched_u2_wl", "family_all_unwatched", watchMapByUser, members), false);
+
+  // family_any_watchlist: true iff AT LEAST ONE member has status==='watchlist' and not watched
+  assert.equal(logic.matchesFamilyWatchFilter("tt_u1_wl", "family_any_watchlist", watchMapByUser, members), true);
+  assert.equal(logic.matchesFamilyWatchFilter("tt_u1_watched_u2_wl", "family_any_watchlist", watchMapByUser, members), true);
+  assert.equal(logic.matchesFamilyWatchFilter("tt_both_unwatched", "family_any_watchlist", watchMapByUser, members), false);
+  assert.equal(logic.matchesFamilyWatchFilter("tt_u1_watched", "family_any_watchlist", watchMapByUser, members), false);
+});
+
+test("v9 getOtherFamilyReactions returns other members' watched/rated/watchlist reactions without emails", () => {
+  const profiles = [
+    { user_id: "u1", display_name: "パパ", avatar_emoji: "🎬" },
+    { user_id: "u2", display_name: "ママ", avatar_emoji: "🍿" },
+    { user_id: "u3", display_name: "キッズ", avatar_emoji: "🦊" },
+  ];
+  const watchMapByUser = {
+    u1: { tt1: { status: "watched", my_rating: 4, memo: "自分のメモ" } },
+    u2: { tt1: { status: "watched", my_rating: 5, memo: "ラストの音楽が最高！", impression_tags: ["音楽・音響"] } },
+    u3: { tt1: { status: "watchlist", my_rating: null, memo: "" }, tt2: { status: "unwatched" } },
+  };
+  const reactions = logic.getOtherFamilyReactions("tt1", "u1", profiles, watchMapByUser);
+  assert.equal(reactions.length, 2);
+  assert.deepEqual(reactions[0], {
+    user_id: "u2",
+    display_name: "ママ",
+    avatar_emoji: "🍿",
+    status: "watched",
+    rating: 5,
+    memo: "ラストの音楽が最高！",
+    impression_tags: ["音楽・音響"],
+  });
+  assert.equal(reactions[1].user_id, "u3");
+  assert.equal(reactions[1].status, "watchlist");
+  assert.equal(reactions[1].rating, null);
+  assert.equal("email" in reactions[0], false);
+
+  // unwatched records are omitted
+  assert.deepEqual(logic.getOtherFamilyReactions("tt2", "u1", profiles, watchMapByUser), []);
+});
+
+test("v9 validateTasteProfileJson parses valid/fenced JSON and rejects malformed payloads", () => {
+  const validRaw = `\`\`\`json
+  {
+    "critics_weight": 0.4,
+    "audience_weight": 0.5,
+    "awards_weight": 0.1,
+    "genre_weights": { "Sci-Fi": 4.5, "Drama": -0.5 },
+    "favorite_directors": ["Christopher Nolan"],
+    "avoid_directors": ["Damien Chazelle"],
+    "preferred_decades": [2020, 2010]
+  }
+  \`\`\``;
+  const okRes = logic.validateTasteProfileJson(validRaw);
+  assert.equal(okRes.ok, true);
+  assert.equal(okRes.error, null);
+  assert.equal(okRes.profile.genre_weights["Sci-Fi"], 4.5);
+
+  assert.equal(logic.validateTasteProfileJson("").ok, false);
+  assert.equal(logic.validateTasteProfileJson("{invalid").ok, false);
+  assert.equal(logic.validateTasteProfileJson("[]").ok, false);
+  assert.equal(logic.validateTasteProfileJson('{"foo": 1}').ok, false);
+  assert.equal(logic.validateTasteProfileJson('{"critics_weight": -1}').ok, false);
+  assert.equal(logic.validateTasteProfileJson('{"genre_weights": {"Drama": "bad"}}').ok, false);
+  assert.equal(logic.validateTasteProfileJson('{"favorite_directors": "Nolan"}').ok, false);
+});
